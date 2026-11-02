@@ -1,0 +1,152 @@
+import asyncio
+import json
+import logging
+import signal
+import sys
+import time
+import uuid
+from typing import Any, Dict
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.database import sync_engine
+from app.core.queue import queue_service
+from app.core.storage import storage_service
+from app.modules.catalog.models import CatalogImport
+from app.modules.catalog.service import process_ingestion_stream
+from app.core.database import async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] (Worker) %(message)s",
+)
+logger = logging.getLogger("worker")
+
+RUNNING = True
+
+
+def handle_shutdown(signum, frame):
+    global RUNNING
+    logger.info(f"Received termination signal ({signum}). Initiating graceful shutdown...")
+    RUNNING = False
+
+
+signal.signal(signal.SIGINT, handle_shutdown)
+signal.signal(signal.SIGTERM, handle_shutdown)
+
+
+async def process_sqs_job(message: Dict[str, Any], session_factory) -> bool:
+    """
+    Process a single SQS import job envelope with state transitions and error recovery.
+    """
+    body = message.get("Body", "{}")
+    receipt_handle = message.get("ReceiptHandle", "")
+
+    try:
+        envelope = json.loads(body)
+    except json.JSONDecodeError:
+        logger.error(f"Malformed JSON in SQS message: {body}")
+        queue_service.send_to_dlq({"raw_body": body}, "MALFORMED_JSON")
+        queue_service.delete_message(receipt_handle)
+        return False
+
+    import_id_str = envelope.get("import_id")
+    object_key = envelope.get("object_key")
+    retry_count = envelope.get("retry_count", 0)
+
+    if not import_id_str or not object_key:
+        logger.error(f"Missing required envelope keys in message: {envelope}")
+        queue_service.send_to_dlq(envelope, "INVALID_ENVELOPE")
+        queue_service.delete_message(receipt_handle)
+        return False
+
+    import_uuid = uuid.UUID(str(import_id_str))
+
+    async with session_factory() as db:
+        stmt = select(CatalogImport).where(CatalogImport.id == import_uuid)
+        res = await db.execute(stmt)
+        catalog_import = res.scalar_one_or_none()
+
+        if not catalog_import:
+            logger.warning(f"CatalogImport '{import_uuid}' not found in database.")
+            queue_service.delete_message(receipt_handle)
+            return False
+
+        try:
+            # 1. Fetch streaming file object from S3 / storage
+            file_stream = storage_service.get_object_stream(object_key)
+
+            # 2. Execute streaming parsing and snapshot engine
+            await process_ingestion_stream(
+                db=db,
+                catalog_import=catalog_import,
+                file_stream=file_stream,
+            )
+
+            # 3. Delete message from queue upon successful processing
+            queue_service.delete_message(receipt_handle)
+            logger.info(f"Successfully processed and finalized import '{import_uuid}'.")
+            return True
+
+        except Exception as e:
+            logger.error(f"Error processing import '{import_uuid}': {e}", exc_info=True)
+            retry_count += 1
+            envelope["retry_count"] = retry_count
+
+            if retry_count >= 3:
+                logger.error(f"Job '{import_uuid}' exceeded maxReceiveCount (3). Moving to DLQ.")
+                queue_service.send_to_dlq(envelope, str(e))
+                queue_service.delete_message(receipt_handle)
+
+                catalog_import.status = "FAILED"
+                catalog_import.error_summary = [{"error_code": "FATAL_WORKER_ERROR", "error_message": str(e)}]
+                await db.commit()
+            else:
+                logger.info(f"Retrying job '{import_uuid}' (attempt {retry_count}/3)...")
+            return False
+
+
+async def worker_loop():
+    """
+    Long-polling worker consumer loop.
+    """
+    logger.info("ShelfWise Asynchronous SQS Worker started.")
+    logger.info(f"Polling Queue: {settings.SQS_IMPORT_QUEUE_URL} (Wait: {settings.SQS_WAIT_TIME_SECONDS}s)")
+
+    session_factory = async_sessionmaker(
+        bind=async_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    while RUNNING:
+        try:
+            messages = queue_service.poll_import_messages(
+                max_messages=settings.SQS_MAX_MESSAGES,
+                wait_time_seconds=settings.SQS_WAIT_TIME_SECONDS,
+            )
+
+            if not messages:
+                await asyncio.sleep(1)
+                continue
+
+            for msg in messages:
+                if not RUNNING:
+                    break
+                await process_sqs_job(msg, session_factory)
+
+        except Exception as e:
+            logger.error(f"Unhandled worker loop exception: {e}")
+            await asyncio.sleep(5)  # Backoff on error
+
+    logger.info("Worker shutdown complete.")
+
+
+def main():
+    asyncio.run(worker_loop())
+
+
+if __name__ == "__main__":
+    main()

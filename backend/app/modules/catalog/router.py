@@ -1,0 +1,320 @@
+import hashlib
+import io
+import json
+import uuid
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.core.database import get_async_db
+from app.core.queue import queue_service
+from app.modules.identity.dependencies import get_current_org_id
+from app.modules.catalog.models import Store, CatalogImport, Product, ProductVersion
+from app.modules.catalog.schemas import (
+    CatalogImportCreateRequest,
+    CatalogImportResponse,
+    CatalogImportStatusResponse,
+    ProductResponse,
+)
+from app.modules.catalog.service import create_import_job, execute_direct_file_ingestion
+from app.modules.audit.models import AuditResult, Issue
+from app.modules.audit.schemas import IssueResponse
+
+# 1. Catalog Ingestion Router
+catalog_router = APIRouter(prefix="/catalogs", tags=["Catalog Ingestion"])
+
+# 2. Products Master Router
+products_router = APIRouter(prefix="/products", tags=["Catalog & Products"])
+
+
+# ==============================================================================
+# Step 2.1: S3 File Intake & Ingestion API (Blueprint Section 09)
+# ==============================================================================
+
+@catalog_router.post("/imports", response_model=CatalogImportResponse, status_code=status.HTTP_202_ACCEPTED)
+async def create_catalog_import(
+    request: CatalogImportCreateRequest,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Blueprint Section 09 Contract: POST /v1/catalogs/imports
+    Validates file metadata, generates presigned S3 upload URL (900s),
+    and initializes CatalogImport record in CREATED state.
+    """
+    try:
+        catalog_import, upload_url = await create_import_job(
+            db=db,
+            org_id=org_id,
+            filename=request.filename,
+            content_type=request.content_type,
+            file_size_bytes=request.file_size_bytes,
+            store_id=request.store_id,
+            field_mapping=request.field_mapping,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    # Enqueue SQS worker job envelope
+    queue_service.enqueue_import_job(
+        envelope={
+            "org_id": str(org_id),
+            "correlation_id": idempotency_key or str(catalog_import.id),
+            "retry_count": 0,
+            "immutable_input_version": 1,
+            "job_type": "CATALOG_IMPORT",
+            "import_id": str(catalog_import.id),
+            "store_id": str(catalog_import.store_id) if catalog_import.store_id else None,
+            "object_key": catalog_import.object_key,
+            "field_mapping": catalog_import.field_mapping,
+        }
+    )
+
+    return CatalogImportResponse(
+        import_job_id=catalog_import.id,
+        status=catalog_import.status,
+        upload_url=upload_url,
+        expires_in_seconds=900,
+        poll_url=f"/v1/catalogs/imports/{catalog_import.id}",
+        created_at=catalog_import.created_at,
+    )
+
+
+@catalog_router.get("/imports", response_model=List[CatalogImportStatusResponse])
+async def list_catalog_imports(
+    limit: int = Query(20, ge=1, le=100),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    List ingestion jobs for active tenant.
+    """
+    stmt = (
+        select(CatalogImport)
+        .where(CatalogImport.org_id == org_id)
+        .order_by(CatalogImport.created_at.desc())
+        .limit(limit)
+    )
+    res = await db.execute(stmt)
+    return res.scalars().all()
+
+
+@catalog_router.get("/imports/{import_id}", response_model=CatalogImportStatusResponse)
+async def get_catalog_import_status(
+    import_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Blueprint Section 09 Contract: GET /v1/catalogs/imports/{id}
+    Polls real-time ingestion state, total rows, processed rows, and row error ledger.
+    """
+    stmt = select(CatalogImport).where(
+        CatalogImport.id == import_id, CatalogImport.org_id == org_id
+    )
+    res = await db.execute(stmt)
+    catalog_import = res.scalar_one_or_none()
+
+    if not catalog_import:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Catalog import '{import_id}' not found",
+        )
+    return catalog_import
+
+
+@catalog_router.post("/imports/upload-direct", response_model=CatalogImportStatusResponse, status_code=status.HTTP_201_CREATED)
+async def upload_direct_file(
+    file: UploadFile = File(...),
+    store_id: Optional[uuid.UUID] = None,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Direct multipart streaming file intake for local execution and frontend file uploads.
+    Streams CSV/XLSX without loading into memory, pipes to storage,
+    runs column mapping, and stores immutable product snapshots.
+    """
+    filename = file.filename or "catalog.csv"
+    ext = filename.split(".")[-1].lower() if "." in filename else ""
+    if ext not in ["csv", "xlsx"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unsupported file format '.{ext}'. Supported formats: .csv, .xlsx",
+        )
+
+    import_id = uuid.uuid4()
+    object_key = f"organizations/{org_id}/imports/{import_id}/raw.{ext}"
+
+    # Initialize import record
+    catalog_import = CatalogImport(
+        id=import_id,
+        org_id=org_id,
+        store_id=store_id,
+        source="direct_upload",
+        object_key=object_key,
+        status="CREATED",
+        import_version=1,
+    )
+    db.add(catalog_import)
+    await db.commit()
+
+    # Stream file to storage and execute ingestion
+    content_type = file.content_type or "text/csv"
+    file_stream = file.file
+
+    try:
+        updated_import = await execute_direct_file_ingestion(
+            db=db,
+            import_id=import_id,
+            file_stream=file_stream,
+            filename=filename,
+            content_type=content_type,
+        )
+        return updated_import
+    except Exception as e:
+        catalog_import.status = "FAILED"
+        catalog_import.error_summary = [{"error_code": "INGESTION_ERROR", "error_message": str(e)}]
+        await db.commit()
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+# ==============================================================================
+# Products Master Endpoints (Blueprint Section 09)
+# ==============================================================================
+
+@products_router.get("", response_model=List[ProductResponse])
+async def list_products(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    List products in tenant catalog with their latest version snapshot.
+    """
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.versions))
+        .where(Product.org_id == org_id)
+        .offset(offset)
+        .limit(limit)
+    )
+    res = await db.execute(stmt)
+    products = res.scalars().all()
+
+    output = []
+    for p in products:
+        snap = p.versions[0].source_snapshot if p.versions else {}
+        output.append(
+            ProductResponse(
+                id=p.id,
+                org_id=p.org_id,
+                store_id=p.store_id,
+                sku=p.sku,
+                category=p.category,
+                current_version_id=p.current_version_id,
+                title=snap.get("title", ""),
+                snapshot=snap,
+            )
+        )
+    return output
+
+
+@products_router.get("/{product_id}", response_model=ProductResponse)
+async def get_product(
+    product_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Get a single product in tenant catalog by ID.
+    Strict tenant boundary enforced: returns 404 if product does not belong to active org.
+    """
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.versions))
+        .where(Product.id == product_id, Product.org_id == org_id)
+    )
+    res = await db.execute(stmt)
+    p = res.scalar_one_or_none()
+    if not p:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Product '{product_id}' not found",
+        )
+    snap = p.versions[0].source_snapshot if p.versions else {}
+    return ProductResponse(
+        id=p.id,
+        org_id=p.org_id,
+        store_id=p.store_id,
+        sku=p.sku,
+        category=p.category,
+        current_version_id=p.current_version_id,
+        title=snap.get("title", ""),
+        snapshot=snap,
+    )
+
+
+@products_router.get("/{product_id}/issues", response_model=List[IssueResponse])
+async def get_product_issues(
+    product_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Blueprint Section 09 direct contract: GET /v1/products/{id}/issues
+    Returns item-specific failure evidence, field path, severity, and rule version.
+    """
+    p_stmt = select(Product).where(Product.id == product_id, Product.org_id == org_id)
+    p_res = await db.execute(p_stmt)
+    product = p_res.scalar_one_or_none()
+    if not product:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Product '{product_id}' not found",
+        )
+
+    v_stmt = (
+        select(ProductVersion)
+        .where(ProductVersion.product_id == product.id)
+        .order_by(ProductVersion.version_seq.desc())
+    )
+    v_res = await db.execute(v_stmt)
+    latest_version = v_res.scalars().first()
+    if not latest_version:
+        return []
+
+    i_stmt = (
+        select(Issue)
+        .join(AuditResult, AuditResult.id == Issue.audit_result_id)
+        .where(AuditResult.product_version_id == latest_version.id)
+        .order_by(Issue.created_at.desc())
+    )
+    i_res = await db.execute(i_stmt)
+    return i_res.scalars().all()
+
+
+@products_router.post("/seed-blueprint-fixtures", status_code=status.HTTP_201_CREATED)
+async def seed_blueprint_demo_fixtures(
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Seed Blueprint Page 8 & Page 13 representative product catalog into database:
+    - SKU-EB-001: Wireless Earbuds 123 (Audio / Electronics)
+    - SKU-TS-002: Classic Crewneck T-Shirt (Apparel)
+    - SKU-WT-003: Smart Fitness Watch V2 (Wearable Electronics)
+    - SKU-KB-004: Mechanical Gaming Keyboard (Computer Peripherals)
+    Computes cryptographic SHA-256 checksums and creates immutable ProductVersion snapshots.
+    """
+    from app.modules.catalog.service import seed_catalog_fixtures_for_org
+    created_ids = await seed_catalog_fixtures_for_org(db, org_id)
+    return {
+        "status": "seeded",
+        "seeded_products": len(created_ids),
+        "product_ids": created_ids,
+    }

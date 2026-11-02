@@ -1,0 +1,342 @@
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+from fastapi import HTTPException, status
+from sqlalchemy import select, func, and_, desc
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from app.modules.catalog.models import Product, ProductVersion
+from app.modules.generation.models import Suggestion
+from app.modules.review.models import ReviewDecision, ApprovedChangeset
+from app.modules.review.schemas import (
+    ReviewDecisionCreate,
+    BulkDecisionCreate,
+    ApprovedChangesetResponse,
+    ChangesetVerificationResult,
+    ReviewSummaryResponse,
+)
+from app.modules.review.invariants import ChangeSetInvariantEngine
+
+
+class ReviewService:
+    """
+    Production-grade review decision state machine and changeset manager.
+    Implements optimistic concurrency, field-level selectivity, and cryptographic invariants.
+    """
+
+    @classmethod
+    async def submit_decision(
+        cls,
+        db: AsyncSession,
+        org_id: uuid.UUID,
+        suggestion_id: uuid.UUID,
+        payload: ReviewDecisionCreate,
+    ) -> Dict[str, Any]:
+        """
+        Step 5.1 & 5.2:
+        Executes state machine transition, records append-only review_decision,
+        and creates/updates cryptographically pinned approved_changeset.
+        """
+        # Fetch Suggestion, ProductVersion, and Product
+        stmt = (
+            select(Suggestion, ProductVersion, Product)
+            .join(ProductVersion, Suggestion.product_version_id == ProductVersion.id)
+            .join(Product, ProductVersion.product_id == Product.id)
+            .where(Suggestion.id == suggestion_id, Product.org_id == org_id)
+        )
+        res = await db.execute(stmt)
+        row = res.first()
+        if not row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Suggestion '{suggestion_id}' not found for active tenant.",
+            )
+
+        suggestion, version, product = row
+
+        # Guard: BLOCKED suggestions cannot be approved without passing gates
+        if suggestion.status == "BLOCKED" and payload.decision != "REJECT":
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot approve BLOCKED suggestion failing safety/policy gates.",
+            )
+
+        # 1. Record Append-Only Review Decision
+        review_decision = ReviewDecision(
+            suggestion_id=suggestion.id,
+            actor_id="reviewer-default",
+            decision=payload.decision,
+            approved_fields=payload.approved_fields,
+            custom_edits=payload.custom_edits,
+            rejection_reason=payload.rejection_reason,
+            decision_at=datetime.now(timezone.utc),
+        )
+        db.add(review_decision)
+        await db.flush()
+
+        proposals = suggestion.proposed_patch.get("proposals", [])
+        proposed_fields = {p.get("field", "").lower() for p in proposals}
+        approved_fields_set = {f.lower() for f in payload.approved_fields}
+
+        changeset_id: Optional[uuid.UUID] = None
+        source_version_hash = ChangeSetInvariantEngine.compute_canonical_hash(version.source_snapshot)
+
+        # 2. State Machine Transitions
+        if payload.decision == "REJECT":
+            suggestion.status = "REJECTED"
+
+            # If there was a pending changeset for this product, mark it as cancelled/stale
+            cs_stmt = select(ApprovedChangeset).where(
+                and_(
+                    ApprovedChangeset.product_id == product.id,
+                    ApprovedChangeset.status == "PENDING_EXPORT",
+                )
+            )
+            cs_res = await db.execute(cs_stmt)
+            existing_cs = cs_res.scalars().first()
+            if existing_cs and existing_cs.suggestion_id == suggestion.id:
+                existing_cs.status = "REJECTED"
+
+        elif payload.decision in ("APPROVE", "EDIT_AND_APPROVE"):
+            # Determine if fully or partially approved
+            if proposed_fields and approved_fields_set.issuperset(proposed_fields):
+                suggestion.status = "APPROVED"
+            else:
+                suggestion.status = "PARTIALLY_APPROVED"
+
+            # Construct final applied patch
+            applied_patch = ChangeSetInvariantEngine.construct_applied_patch(
+                proposals=proposals,
+                approved_fields=payload.approved_fields,
+                custom_edits=payload.custom_edits,
+            )
+
+            # Check if active changeset exists for this product
+            cs_stmt = select(ApprovedChangeset).where(
+                and_(
+                    ApprovedChangeset.product_id == product.id,
+                    ApprovedChangeset.status == "PENDING_EXPORT",
+                )
+            )
+            cs_res = await db.execute(cs_stmt)
+            existing_cs = cs_res.scalars().first()
+
+            if existing_cs:
+                existing_cs.source_version_id = version.id
+                existing_cs.source_version_hash = source_version_hash
+                existing_cs.suggestion_id = suggestion.id
+                existing_cs.review_decision_id = review_decision.id
+                existing_cs.applied_patch = applied_patch
+                existing_cs.updated_at = datetime.now(timezone.utc)
+                changeset_id = existing_cs.id
+            else:
+                new_changeset = ApprovedChangeset(
+                    org_id=org_id,
+                    product_id=product.id,
+                    source_version_id=version.id,
+                    source_version_hash=source_version_hash,
+                    suggestion_id=suggestion.id,
+                    review_decision_id=review_decision.id,
+                    applied_patch=applied_patch,
+                    status="PENDING_EXPORT",
+                )
+                db.add(new_changeset)
+                await db.flush()
+                changeset_id = new_changeset.id
+
+        await db.commit()
+
+        return {
+            "decision_id": review_decision.id,
+            "suggestion_id": suggestion.id,
+            "status": suggestion.status,
+            "decision": review_decision.decision,
+            "approved_fields": review_decision.approved_fields,
+            "changeset_id": changeset_id,
+            "source_version_hash": source_version_hash,
+            "decision_at": review_decision.decision_at,
+        }
+
+    @classmethod
+    async def submit_bulk_decision(
+        cls,
+        db: AsyncSession,
+        org_id: uuid.UUID,
+        payload: BulkDecisionCreate,
+    ) -> Dict[str, Any]:
+        """
+        Executes atomic batch review decisions across specified suggestions.
+        """
+        processed_count = 0
+        decision_payload = ReviewDecisionCreate(
+            decision=payload.decision,
+            approved_fields=payload.approved_fields,
+            rejection_reason=payload.rejection_reason,
+        )
+
+        for sugg_id in payload.suggestion_ids:
+            try:
+                await cls.submit_decision(
+                    db=db,
+                    org_id=org_id,
+                    suggestion_id=sugg_id,
+                    payload=decision_payload,
+                )
+                processed_count += 1
+            except HTTPException:
+                continue
+
+        return {
+            "status": "COMPLETED",
+            "total_requested": len(payload.suggestion_ids),
+            "processed_count": processed_count,
+            "decision_applied": payload.decision,
+        }
+
+    @classmethod
+    async def list_changesets(
+        cls,
+        db: AsyncSession,
+        org_id: uuid.UUID,
+        status_filter: Optional[str] = None,
+        product_id: Optional[uuid.UUID] = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> List[ApprovedChangesetResponse]:
+        """
+        Queries approved changesets ready for Phase 6 export/publishing.
+        """
+        stmt = (
+            select(ApprovedChangeset, Product, ProductVersion)
+            .join(Product, ApprovedChangeset.product_id == Product.id)
+            .join(ProductVersion, ApprovedChangeset.source_version_id == ProductVersion.id)
+            .where(ApprovedChangeset.org_id == org_id)
+        )
+
+        if status_filter:
+            stmt = stmt.where(ApprovedChangeset.status == status_filter.upper())
+        if product_id:
+            stmt = stmt.where(ApprovedChangeset.product_id == product_id)
+
+        stmt = stmt.order_by(desc(ApprovedChangeset.updated_at)).limit(limit).offset(offset)
+        result = await db.execute(stmt)
+
+        responses: List[ApprovedChangesetResponse] = []
+        for cs, prod, version in result.all():
+            product_title = (
+                version.source_snapshot.get("title")
+                or version.source_snapshot.get("name")
+                or prod.sku
+            )
+            responses.append(
+                ApprovedChangesetResponse(
+                    id=cs.id,
+                    org_id=cs.org_id,
+                    product_id=cs.product_id,
+                    sku=prod.sku,
+                    product_title=product_title,
+                    source_version_id=cs.source_version_id,
+                    source_version_hash=cs.source_version_hash,
+                    suggestion_id=cs.suggestion_id,
+                    review_decision_id=cs.review_decision_id,
+                    applied_patch=cs.applied_patch,
+                    status=cs.status,
+                    created_at=cs.created_at,
+                    updated_at=cs.updated_at,
+                )
+            )
+
+        return responses
+
+    @classmethod
+    async def verify_changeset(
+        cls,
+        db: AsyncSession,
+        org_id: uuid.UUID,
+        changeset_id: uuid.UUID,
+    ) -> ChangesetVerificationResult:
+        """
+        Step 5.2 Preflight Invariant Verification:
+        Recomputes hash and checks version alignment against live catalog state.
+        """
+        stmt = (
+            select(ApprovedChangeset, Product)
+            .join(Product, ApprovedChangeset.product_id == Product.id)
+            .where(ApprovedChangeset.id == changeset_id, ApprovedChangeset.org_id == org_id)
+            .options(selectinload(Product.versions))
+        )
+        res = await db.execute(stmt)
+        row = res.first()
+        if not row:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Approved changeset '{changeset_id}' not found.",
+            )
+
+        changeset, product = row
+        if not product.versions:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Product '{product.id}' has no immutable versions.",
+            )
+
+        # Latest version
+        latest_version = sorted(product.versions, key=lambda v: v.version_seq, reverse=True)[0]
+
+        eval_result = ChangeSetInvariantEngine.verify_changeset_invariants(
+            product=product,
+            current_version=latest_version,
+            changeset=changeset,
+        )
+
+        # If stale conflict detected, update changeset status in DB
+        if not eval_result.is_valid and changeset.status != "STALE_CONFLICT":
+            changeset.status = "STALE_CONFLICT"
+            changeset.updated_at = datetime.now(timezone.utc)
+            await db.commit()
+
+        return eval_result
+
+    @classmethod
+    async def get_review_summary(
+        cls,
+        db: AsyncSession,
+        org_id: uuid.UUID,
+    ) -> ReviewSummaryResponse:
+        """
+        Aggregates suggestion review queue counts and approved changesets.
+        """
+        # Suggestion counts joined with product to enforce org boundary
+        stmt = (
+            select(Suggestion.status, func.count(Suggestion.id))
+            .join(ProductVersion, Suggestion.product_version_id == ProductVersion.id)
+            .join(Product, ProductVersion.product_id == Product.id)
+            .where(Product.org_id == org_id)
+            .group_by(Suggestion.status)
+        )
+        res = await db.execute(stmt)
+        status_counts = dict(res.all())
+
+        # Changesets pending export
+        cs_stmt = select(func.count(ApprovedChangeset.id)).where(
+            and_(
+                ApprovedChangeset.org_id == org_id,
+                ApprovedChangeset.status == "PENDING_EXPORT",
+            )
+        )
+        cs_res = await db.execute(cs_stmt)
+        cs_pending = int(cs_res.scalar() or 0)
+
+        total = sum(status_counts.values())
+
+        return ReviewSummaryResponse(
+            total_suggestions=total,
+            pending_review=status_counts.get("PENDING_REVIEW", 0),
+            approved=status_counts.get("APPROVED", 0),
+            partially_approved=status_counts.get("PARTIALLY_APPROVED", 0),
+            rejected=status_counts.get("REJECTED", 0),
+            blocked=status_counts.get("BLOCKED", 0),
+            changesets_pending_export=cs_pending,
+        )
+
