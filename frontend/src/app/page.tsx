@@ -1,0 +1,629 @@
+"use client";
+
+import React, { useState, useEffect, useRef } from "react";
+import Header from "@/components/Header";
+import Sidebar from "@/components/Sidebar";
+import DiagnosticCards from "@/components/DiagnosticCards";
+import DimensionsBreakdown from "@/components/DimensionsBreakdown";
+import IssueTable from "@/components/IssueTable";
+import PipelineStatus from "@/components/PipelineStatus";
+import SuggestionQueue from "@/components/SuggestionQueue";
+import ExportModal from "@/components/ExportModal";
+import ShopifyConnectCard from "@/components/ShopifyConnectCard";
+import PilotReadinessCard from "@/components/PilotReadinessCard";
+import {
+  ArrowRight,
+  Play,
+  FileText,
+  CheckCircle2,
+  RefreshCw,
+  UploadCloud,
+  Sparkles,
+  Download,
+  Store,
+  Layers,
+  ShieldCheck,
+  FileSpreadsheet,
+} from "lucide-react";
+import {
+  fetchLatestAudit,
+  triggerAudit,
+  fetchAuditResults,
+  seedBlueprintCatalog,
+  uploadCatalogFile,
+  fetchSuggestions,
+  generateSuggestions,
+  fetchUsageSummary,
+  fetchReviewSummary,
+  triggerExport,
+  AuditRun,
+  IssueItem,
+  SuggestionItem,
+  UsageSummary,
+  ReviewSummary,
+} from "@/lib/api";
+
+export default function Home() {
+  const [activeTab, setActiveTab] = useState<string>("dashboard");
+  const [auditRun, setAuditRun] = useState<AuditRun | null>(null);
+  const [issues, setIssues] = useState<IssueItem[]>([]);
+  const [suggestions, setSuggestions] = useState<SuggestionItem[]>([]);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
+  const [reviewSummary, setReviewSummary] = useState<ReviewSummary | null>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [aiGenerating, setAiGenerating] = useState<boolean>(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Load latest live audit run, suggestions, usage and review summary on mount
+  const loadAuditData = async () => {
+    setLoading(true);
+    try {
+      const [latest, suggList, usage, revSummary] = await Promise.all([
+        fetchLatestAudit(),
+        fetchSuggestions(),
+        fetchUsageSummary(),
+        fetchReviewSummary(),
+      ]);
+
+      if (latest) {
+        setAuditRun(latest);
+        const results = await fetchAuditResults(latest.id);
+        const allIssues: IssueItem[] = [];
+        results.forEach((r) => {
+          if (r.issues && r.issues.length > 0) {
+            allIssues.push(...r.issues);
+          }
+        });
+        setIssues(allIssues);
+      }
+      if (suggList) setSuggestions(suggList);
+      if (usage) setUsageSummary(usage);
+      if (revSummary) setReviewSummary(revSummary);
+    } catch (e) {
+      // API standby fallback
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAuditData();
+  }, []);
+
+  const handleGenerateAI = async () => {
+    setAiGenerating(true);
+    try {
+      await generateSuggestions(true);
+      const [updatedSuggs, updatedUsage] = await Promise.all([
+        fetchSuggestions(),
+        fetchUsageSummary(),
+      ]);
+      setSuggestions(updatedSuggs);
+      setUsageSummary(updatedUsage);
+      setActiveTab("review");
+    } catch (err: any) {
+      alert(`AI Suggestion Generation failed: ${err.message}`);
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleRunAudit = async () => {
+    setLoading(true);
+    try {
+      // First seed fixtures if no products evaluated
+      if (!auditRun || auditRun.summary_scores?.items_evaluated === 0) {
+        await seedBlueprintCatalog();
+      }
+      const newRun = await triggerAudit();
+      if (newRun) {
+        setAuditRun(newRun);
+        const results = await fetchAuditResults(newRun.id);
+        const allIssues: IssueItem[] = [];
+        results.forEach((r) => {
+          if (r.issues && r.issues.length > 0) {
+            allIssues.push(...r.issues);
+          }
+        });
+        setIssues(allIssues);
+      }
+    } catch (e) {
+      alert("Failed to run audit. Please ensure FastAPI server is running on port 8000.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSeedCatalog = async () => {
+    setLoading(true);
+    try {
+      await seedBlueprintCatalog();
+      await handleRunAudit();
+    } catch (e) {
+      alert("Failed to load sample demo catalog.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleFileInputChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setLoading(true);
+    setUploadStatus(`Importing '${file.name}'...`);
+    try {
+      const res = await uploadCatalogFile(file);
+      setUploadStatus(`Imported ${res.processed_rows} products. Running quality scan...`);
+      await handleRunAudit();
+      setUploadStatus(null);
+      setActiveTab("dashboard");
+    } catch (err: any) {
+      alert(`Import failed: ${err.message}`);
+      setUploadStatus(null);
+    } finally {
+      setLoading(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const hasData = Boolean(auditRun && (auditRun.summary_scores?.items_evaluated ?? 0) > 0);
+  const summary = auditRun?.summary_scores;
+
+  const getTabTitle = () => {
+    switch (activeTab) {
+      case "dashboard":
+        return {
+          title: "Catalog Overview",
+          desc: "High-level summary of your product catalog quality, health, and optimization progress.",
+        };
+      case "upload":
+        return {
+          title: "Import Products",
+          desc: "Upload product catalogs via CSV or Excel spreadsheets for automatic quality scanning.",
+        };
+      case "audit":
+        return {
+          title: "Catalog Issues",
+          desc: "Review detected quality issues across product titles, descriptions, and specifications.",
+        };
+      case "review":
+        return {
+          title: "Review & Approve Improvements",
+          desc: "Approve or refine smart AI recommendations before applying them to your store.",
+        };
+      case "shopify":
+        return {
+          title: "Shopify Store Sync",
+          desc: "Synchronize catalog listings and publish approved updates directly to your Shopify store.",
+        };
+      case "reports":
+        return {
+          title: "Export & Quality Reports",
+          desc: "Download updated product catalogs in CSV format or generate executive PDF summaries.",
+        };
+      case "settings":
+        return {
+          title: "System Health & Reliability",
+          desc: "Operational monitors, multi-tenant boundaries, and automated protection guides.",
+        };
+      default:
+        return {
+          title: "Catalog Manager",
+          desc: "Automated catalog quality audit and optimization platform.",
+        };
+    }
+  };
+
+  const tabInfo = getTabTitle();
+
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-colors">
+      {/* Hidden File Input for Streaming Ingestion */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        onChange={handleFileInputChange}
+        accept=".csv,.xlsx"
+        className="hidden"
+      />
+
+      {/* 1. Global Header */}
+      <Header />
+
+      {/* 2. Main Body: Sidebar + Main Workspace */}
+      <div className="flex-1 flex overflow-hidden">
+        <Sidebar
+          currentTab={activeTab}
+          onTabChange={setActiveTab}
+        />
+
+        {/* 3. Scrollable Content Area */}
+        <main className="flex-1 overflow-y-auto p-6 space-y-6">
+          {/* Top Title & Universal Action Bar */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
+            <div>
+              <div className="flex items-center space-x-2">
+                <h1 className="text-xl font-bold tracking-tight text-slate-900 dark:text-white">
+                  {tabInfo.title}
+                </h1>
+                <span className="text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20 font-medium">
+                  Active
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                {tabInfo.desc}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {uploadStatus && (
+                <span className="text-xs text-amber-600 dark:text-amber-300 font-medium animate-pulse">
+                  {uploadStatus}
+                </span>
+              )}
+
+              {/* Direct CSV Upload Button */}
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                disabled={loading}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+                title="Select CSV or Excel file to upload"
+              >
+                <UploadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Import File</span>
+              </button>
+
+              {/* Sample Catalog Quick Loader */}
+              {!hasData && (
+                <button
+                  onClick={handleSeedCatalog}
+                  disabled={loading}
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+                  title="Load sample eCommerce products"
+                >
+                  <Layers className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  <span>Try Demo Catalog</span>
+                </button>
+              )}
+
+              {/* Scan Quality Button */}
+              <button
+                onClick={handleRunAudit}
+                disabled={loading}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+              >
+                {loading ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Play className="w-3.5 h-3.5 fill-emerald-600 dark:fill-emerald-400 text-emerald-600 dark:text-emerald-400" />
+                )}
+                <span>{loading ? "Scanning..." : "Scan Quality"}</span>
+              </button>
+
+              {/* Generate AI Improvements Button */}
+              <button
+                onClick={handleGenerateAI}
+                disabled={aiGenerating || loading}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+              >
+                {aiGenerating ? (
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5" />
+                )}
+                <span>{aiGenerating ? "Generating..." : "Generate AI Fixes"}</span>
+              </button>
+
+              {/* Export Modal Trigger */}
+              <button
+                onClick={() => setIsExportModalOpen(true)}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 border border-slate-200 dark:border-slate-700 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+                title="Download updated CSV feed or PDF report"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Export Feed</span>
+              </button>
+            </div>
+          </div>
+
+          {/* TAB 1: DASHBOARD OVERVIEW */}
+          {activeTab === "dashboard" && (
+            <div className="space-y-6">
+              {/* Pipeline Workflow Banner */}
+              <PipelineStatus hasData={hasData} />
+
+              {/* 4 Scorecards */}
+              <DiagnosticCards
+                itemsEvaluated={hasData ? (summary?.items_evaluated ?? 0) : 0}
+                catalogQualityScore={hasData ? (summary?.overall_score ?? 0) : 0}
+                missingSpecifications={hasData ? (summary?.missing_specifications ?? 0) : 0}
+                descriptionsToReview={hasData ? (summary?.descriptions_to_review ?? 0) : 0}
+              />
+
+              {/* Middle Section: Quality Breakdown & Operations Summary */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                <div className="lg:col-span-2">
+                  <DimensionsBreakdown
+                    hasData={hasData}
+                    dimensionScores={summary?.dimension_scores}
+                  />
+                </div>
+
+                {/* Clean Operations & Actions Card */}
+                <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm flex flex-col justify-between space-y-4 transition-colors">
+                  <div className="space-y-4">
+                    <h3 className="font-semibold text-slate-900 dark:text-slate-100 text-sm flex items-center space-x-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>Next Steps & Quick Actions</span>
+                    </h3>
+
+                    <div className="space-y-2.5">
+                      {/* Review Suggestions Item */}
+                      <div
+                        onClick={() => setActiveTab("review")}
+                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            Review AI Fixes
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {reviewSummary?.pending_review ?? 0} suggestions waiting
+                          </div>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                      </div>
+
+                      {/* View Catalog Issues Item */}
+                      <div
+                        onClick={() => setActiveTab("audit")}
+                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            Inspect Detected Issues
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {issues.length} items flagged for attention
+                          </div>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                      </div>
+
+                      {/* Shopify Sync Item */}
+                      <div
+                        onClick={() => setActiveTab("shopify")}
+                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between"
+                      >
+                        <div>
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            Shopify Store Sync
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            Publish approved changes directly
+                          </div>
+                        </div>
+                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* FastAPI Documentation Link */}
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
+                    <a
+                      href="http://127.0.0.1:8000/v1/docs"
+                      target="_blank"
+                      rel="noreferrer"
+                      className="w-full flex items-center justify-center space-x-1.5 py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-all"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>API Documentation (Interactive)</span>
+                    </a>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: IMPORT PRODUCTS */}
+          {activeTab === "upload" && (
+            <div className="space-y-6 max-w-4xl mx-auto">
+              {/* Upload Card */}
+              <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-6 shadow-sm transition-colors">
+                <div className="mx-auto h-16 w-16 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                  <UploadCloud className="w-8 h-8" />
+                </div>
+
+                <div className="space-y-2">
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                    Import Product Catalog
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
+                    Upload your product feed in CSV or Excel format. ShelfWise automatically maps standard product columns and initiates a quality scan.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={loading}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center justify-center space-x-2 shadow-sm transition-all"
+                  >
+                    <UploadCloud className="w-4 h-4" />
+                    <span>Choose CSV / Excel File</span>
+                  </button>
+
+                  <button
+                    onClick={handleSeedCatalog}
+                    disabled={loading}
+                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center justify-center space-x-2 transition-all"
+                  >
+                    <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Load Demo Catalog</span>
+                  </button>
+                </div>
+
+                {uploadStatus && (
+                  <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                    {uploadStatus}
+                  </div>
+                )}
+              </div>
+
+              {/* 3 Step Guidance */}
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Step 1</div>
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Upload Feed</div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Import standard CSV files with SKU, title, description, and specifications.
+                  </p>
+                </div>
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Step 2</div>
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Quality Scan</div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Automatic check for missing details, unclear titles, and unit formatting.
+                  </p>
+                </div>
+                <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+                  <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Step 3</div>
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Smart Fixes</div>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                    Generate fact-checked AI improvements and approve them before publishing.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 3: CATALOG ISSUES */}
+          {activeTab === "audit" && (
+            <div className="space-y-6">
+              <IssueTable
+                hasData={hasData}
+                issues={issues}
+                onTriggerAudit={handleRunAudit}
+                onSeedCatalog={handleSeedCatalog}
+              />
+            </div>
+          )}
+
+          {/* TAB 4: REVIEW & APPROVE */}
+          {activeTab === "review" && (
+            <div className="space-y-6">
+              <SuggestionQueue
+                suggestions={suggestions}
+                usageSummary={usageSummary}
+                reviewSummary={reviewSummary}
+                loading={aiGenerating}
+                onGenerateSuggestions={handleGenerateAI}
+                onRefreshData={loadAuditData}
+              />
+            </div>
+          )}
+
+          {/* TAB 5: SHOPIFY STORE SYNC */}
+          {activeTab === "shopify" && (
+            <div className="space-y-6">
+              <ShopifyConnectCard onSyncComplete={loadAuditData} />
+            </div>
+          )}
+
+          {/* TAB 6: EXPORT & REPORTS */}
+          {activeTab === "reports" && (
+            <div className="space-y-6 max-w-4xl mx-auto">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {/* Option 1: CSV Export */}
+                <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-sm transition-colors flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="h-10 w-10 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
+                      <FileSpreadsheet className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-slate-900 dark:text-white text-sm">
+                        Updated Product Catalog (CSV)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        Download a clean product feed ready for your eCommerce store with your approved titles and descriptions seamlessly merged.
+                      </p>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">Approved updates ready:</span>
+                      <p className="font-bold text-emerald-700 dark:text-emerald-400 mt-0.5">
+                        {reviewSummary?.changesets_pending_export ?? 0} products
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      setIsExportModalOpen(true);
+                    }}
+                    className="w-full py-2 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center justify-center space-x-2 shadow-sm transition-all"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>Download Catalog Feed</span>
+                  </button>
+                </div>
+
+                {/* Option 2: PDF Report */}
+                <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-sm transition-colors flex flex-col justify-between">
+                  <div className="space-y-3">
+                    <div className="h-10 w-10 rounded-xl bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 flex items-center justify-center text-blue-600 dark:text-blue-400">
+                      <FileText className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="font-bold text-slate-900 dark:text-white text-sm">
+                        Executive Quality Report (PDF)
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                        Download a professional summary PDF with your catalog quality scores, 5-area breakdown, and audit verification.
+                      </p>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs">
+                      <span className="text-slate-500 dark:text-slate-400">Latest overall score:</span>
+                      <p className="font-bold text-amber-600 dark:text-amber-400 mt-0.5">
+                        {hasData ? `${summary?.overall_score ?? 0} / 100` : "Scan required"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      setIsExportModalOpen(true);
+                    }}
+                    className="w-full py-2 px-4 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-semibold text-xs flex items-center justify-center space-x-2 transition-all"
+                  >
+                    <Download className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                    <span>Download PDF Report</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 7: SYSTEM HEALTH */}
+          {activeTab === "settings" && (
+            <div className="space-y-6">
+              <PilotReadinessCard />
+            </div>
+          )}
+
+          {/* Delivery & Export Modal */}
+          <ExportModal
+            isOpen={isExportModalOpen}
+            onClose={() => setIsExportModalOpen(false)}
+            reviewSummary={reviewSummary}
+            latestAuditId={auditRun?.id}
+          />
+        </main>
+      </div>
+    </div>
+  );
+}
