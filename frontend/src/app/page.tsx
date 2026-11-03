@@ -54,6 +54,7 @@ export default function Home() {
   const [aiGenerating, setAiGenerating] = useState<boolean>(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Load latest live audit run, suggestions, usage and review summary on mount
@@ -206,8 +207,8 @@ export default function Home() {
         };
       case "settings":
         return {
-          title: "System Health & Reliability",
-          desc: "Operational monitors, multi-tenant boundaries, and automated protection guides.",
+          title: "Quality Safeguards",
+          desc: "Operational monitoring, safety boundaries, and automated store protection policies.",
         };
       default:
         return {
@@ -231,17 +232,27 @@ export default function Home() {
       />
 
       {/* 1. Global Header */}
-      <Header />
+      <Header
+        onMenuToggle={() => setMobileMenuOpen((prev) => !prev)}
+        isMobileMenuOpen={mobileMenuOpen}
+        activeTabLabel={tabInfo.title}
+      />
 
       {/* 2. Main Body: Sidebar + Main Workspace */}
       <div className="flex-1 flex overflow-hidden">
         <Sidebar
           currentTab={activeTab}
-          onTabChange={setActiveTab}
+          onTabChange={(tab) => {
+            setActiveTab(tab);
+            setMobileMenuOpen(false);
+          }}
+          isMobileOpen={mobileMenuOpen}
+          onClose={() => setMobileMenuOpen(false)}
+          pendingReviewCount={reviewSummary?.pending_review}
         />
 
         {/* 3. Scrollable Content Area */}
-        <main className="flex-1 overflow-y-auto p-6 space-y-6">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 space-y-6">
           {/* Top Title & Universal Action Bar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
             <div>
@@ -333,7 +344,12 @@ export default function Home() {
           {activeTab === "dashboard" && (
             <div className="space-y-6">
               {/* Pipeline Workflow Banner */}
-              <PipelineStatus hasData={hasData} />
+              <PipelineStatus
+                hasData={hasData}
+                pendingReviewCount={reviewSummary?.pending_review}
+                approvedCount={reviewSummary?.changesets_pending_export}
+                onNavigateTab={setActiveTab}
+              />
 
               {/* 4 Scorecards */}
               <DiagnosticCards
@@ -341,6 +357,9 @@ export default function Home() {
                 catalogQualityScore={hasData ? (summary?.overall_score ?? 0) : 0}
                 missingSpecifications={hasData ? (summary?.missing_specifications ?? 0) : 0}
                 descriptionsToReview={hasData ? (summary?.descriptions_to_review ?? 0) : 0}
+                pendingReviewCount={reviewSummary?.pending_review}
+                onNavigateToReview={() => setActiveTab("review")}
+                onNavigateToIssues={() => setActiveTab("audit")}
               />
 
               {/* Middle Section: Quality Breakdown & Operations Summary */}
@@ -364,54 +383,69 @@ export default function Home() {
                       {/* Review Suggestions Item */}
                       <div
                         onClick={() => setActiveTab("review")}
-                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between"
+                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between group"
                       >
-                        <div>
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            Review AI Fixes
+                        <div className="flex items-center space-x-3">
+                          <div className="h-8 w-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 flex items-center justify-center shrink-0">
+                            <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {reviewSummary?.pending_review ?? 0} suggestions waiting
+                          <div>
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Review AI Fixes
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {reviewSummary?.pending_review ?? 0} suggestions waiting for approval
+                            </div>
                           </div>
                         </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 group-hover:translate-x-0.5 transition-all" />
                       </div>
 
                       {/* View Catalog Issues Item */}
                       <div
                         onClick={() => setActiveTab("audit")}
-                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between"
+                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between group"
                       >
-                        <div>
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            Inspect Detected Issues
+                        <div className="flex items-center space-x-3">
+                          <div className="h-8 w-8 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 flex items-center justify-center shrink-0">
+                            <ShieldCheck className="w-4 h-4 text-rose-600 dark:text-rose-400" />
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {issues.length} items flagged for attention
+                          <div>
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Inspect Catalog Issues
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {issues.length} items flagged for attention
+                            </div>
                           </div>
                         </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-rose-600 dark:group-hover:text-rose-400 group-hover:translate-x-0.5 transition-all" />
                       </div>
 
                       {/* Shopify Sync Item */}
                       <div
                         onClick={() => setActiveTab("shopify")}
-                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between"
+                        className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 hover:border-emerald-300 dark:hover:border-emerald-500/40 cursor-pointer transition-all flex items-center justify-between group"
                       >
-                        <div>
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            Shopify Store Sync
+                        <div className="flex items-center space-x-3">
+                          <div className="h-8 w-8 rounded-lg bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/20 flex items-center justify-center shrink-0">
+                            <Store className="w-4 h-4 text-blue-600 dark:text-blue-400" />
                           </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            Publish approved changes directly
+                          <div>
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Shopify Store Sync
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              Publish approved updates to store
+                            </div>
                           </div>
                         </div>
-                        <ArrowRight className="w-4 h-4 text-slate-400" />
+                        <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 group-hover:translate-x-0.5 transition-all" />
                       </div>
                     </div>
                   </div>
 
-                  {/* FastAPI Documentation Link */}
+                  {/* Documentation & Integration Guide Link */}
                   <div className="pt-3 border-t border-slate-200 dark:border-slate-800">
                     <a
                       href="http://127.0.0.1:8000/v1/docs"
@@ -420,7 +454,7 @@ export default function Home() {
                       className="w-full flex items-center justify-center space-x-1.5 py-2 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-all"
                     >
                       <FileText className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                      <span>API Documentation (Interactive)</span>
+                      <span>Store Integration & Guides</span>
                     </a>
                   </div>
                 </div>

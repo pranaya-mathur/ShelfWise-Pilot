@@ -75,6 +75,15 @@ class SuggestionGenerateRequest(BaseModel):
         description="Whether to overwrite existing suggestions for the current product version",
     )
 
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "max_items": 10,
+                "force_regenerate": True,
+            }
+        }
+    }
+
 
 class SuggestionResponse(BaseModel):
     """

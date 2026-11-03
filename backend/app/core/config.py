@@ -1,6 +1,6 @@
 import os
-from typing import Literal, Optional
-from pydantic import computed_field, field_validator
+from typing import Any, Literal, Optional
+from pydantic import computed_field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -84,6 +84,18 @@ class Settings(BaseSettings):
     SHOPIFY_CLIENT_ID: Optional[str] = None
     SHOPIFY_CLIENT_SECRET: Optional[str] = None
     SHOPIFY_SCOPES: str = "read_products,write_products"
+
+    @model_validator(mode="before")
+    @classmethod
+    def resolve_aliases(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            # Map Client_Id / Client_ID / client_id to SHOPIFY_CLIENT_ID
+            if not data.get("SHOPIFY_CLIENT_ID"):
+                data["SHOPIFY_CLIENT_ID"] = data.get("Client_Id") or data.get("Client_ID") or data.get("client_id")
+            # Map Client_secret / client_secret to SHOPIFY_CLIENT_SECRET
+            if not data.get("SHOPIFY_CLIENT_SECRET"):
+                data["SHOPIFY_CLIENT_SECRET"] = data.get("Client_secret") or data.get("client_secret")
+        return data
 
     @field_validator("ENVIRONMENT")
     @classmethod

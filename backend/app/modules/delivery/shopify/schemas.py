@@ -6,13 +6,25 @@ from pydantic import BaseModel, Field, model_validator
 
 class ShopifyConnectRequest(BaseModel):
     """
-    Payload for initiating Shopify store connection via OAuth 2.0.
+    Payload for initiating Shopify store connection via OAuth 2.0 or direct Admin API token.
     """
     shop_domain: str = Field(
         ...,
         description="Shopify store domain (e.g. 'my-store.myshopify.com')",
         examples=["demo-catalog-store.myshopify.com"],
     )
+    access_token: Optional[str] = Field(
+        default=None,
+        description="Optional direct Admin API Access Token (e.g. 'shpat_...'). If omitted, OAuth 2.0 flow is used.",
+    )
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "shop_domain": "demo-acme-pilot.myshopify.com",
+            }
+        }
+    }
 
 
 class ShopifyConnectResponse(BaseModel):
@@ -40,6 +52,14 @@ class ShopifySyncRequest(BaseModel):
         le=250,
         description="Maximum number of products to read in this sync batch",
     )
+
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "max_products": 25,
+            }
+        }
+    }
 
 
 class ShopifySyncResponse(BaseModel):

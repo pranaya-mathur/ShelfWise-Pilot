@@ -48,31 +48,38 @@ async def connect_shopify_store(
     store = s_res.scalars().first()
 
     is_mock = not bool(settings.SHOPIFY_CLIENT_ID and settings.SHOPIFY_CLIENT_SECRET)
-    mock_token = encrypt_token(f"mock_token_{shop_domain}")
+
+    # Determine token and authorization URL
+    if payload.access_token and payload.access_token.strip():
+        token_to_store = encrypt_token(payload.access_token.strip())
+        is_mock = False
+        auth_url = f"https://{shop_domain}/admin/apps"
+    elif is_mock:
+        token_to_store = encrypt_token(f"mock_token_{shop_domain}")
+        auth_url = f"https://{shop_domain}/admin/apps/pilot-sandbox-connected"
+    else:
+        # Standard Shopify OAuth 2.0 flow
+        token_to_store = (store.encrypted_credentials_ref if store and store.encrypted_credentials_ref else encrypt_token(f"pending_oauth_{shop_domain}"))
+        auth_url = (
+            f"https://{shop_domain}/admin/oauth/authorize?"
+            f"client_id={settings.SHOPIFY_CLIENT_ID}&scope={settings.SHOPIFY_SCOPES}&"
+            f"redirect_uri=http://127.0.0.1:8000/v1/stores/shopify/callback"
+        )
 
     if not store:
         store = Store(
             org_id=org_id,
             platform="shopify",
             external_store_id=shop_domain,
-            encrypted_credentials_ref=mock_token,
+            encrypted_credentials_ref=token_to_store,
         )
         db.add(store)
         await db.commit()
         await db.refresh(store)
     else:
-        if not store.encrypted_credentials_ref:
-            store.encrypted_credentials_ref = mock_token
+        if payload.access_token or not store.encrypted_credentials_ref:
+            store.encrypted_credentials_ref = token_to_store
             await db.commit()
-
-    if is_mock:
-        auth_url = f"https://{shop_domain}/admin/apps/pilot-sandbox-connected"
-    else:
-        auth_url = (
-            f"https://{shop_domain}/admin/oauth/authorize?"
-            f"client_id={settings.SHOPIFY_CLIENT_ID}&scope={settings.SHOPIFY_SCOPES}&"
-            f"redirect_uri=http://127.0.0.1:8000/v1/stores/shopify/callback"
-        )
 
     return ShopifyConnectResponse(
         store_id=store.id,
@@ -80,6 +87,77 @@ async def connect_shopify_store(
         authorization_url=auth_url,
         mock_mode=is_mock,
         is_connected=True,
+    )
+
+
+@router.get(
+    "/stores/shopify/callback",
+    summary="Shopify OAuth 2.0 Authorization Callback",
+    description="Exchanges temporary authorization code for a permanent Shopify Admin API access token.",
+)
+async def shopify_oauth_callback(
+    code: str = Query(..., description="Authorization code from Shopify"),
+    shop: str = Query(..., description="Shopify store domain"),
+    state: Optional[str] = Query(None),
+    hmac: Optional[str] = Query(None),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Handles Shopify OAuth redirect, performs code-for-token exchange via POST to /admin/oauth/access_token,
+    and stores the encrypted token for the store.
+    """
+    import httpx
+    from fastapi.responses import HTMLResponse
+
+    clean_shop = shop.strip().lower()
+    token_url = f"https://{clean_shop}/admin/oauth/access_token"
+
+    try:
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            res = await client.post(
+                token_url,
+                json={
+                    "client_id": settings.SHOPIFY_CLIENT_ID,
+                    "client_secret": settings.SHOPIFY_CLIENT_SECRET,
+                    "code": code,
+                },
+            )
+            data = res.json()
+            access_token = data.get("access_token")
+            if not access_token:
+                err_msg = data.get("error_description") or data.get("error") or res.text
+                raise RuntimeError(f"Shopify OAuth Exchange Failed: {err_msg}")
+    except Exception as e:
+        return HTMLResponse(
+            status_code=400,
+            content=f"<html><body style='font-family:sans-serif;padding:40px'><h2>Shopify Connection Failed</h2><p>{str(e)}</p></body></html>",
+        )
+
+    # Save token in database for this store
+    stmt = select(Store).where(Store.external_store_id == clean_shop)
+    res = await db.execute(stmt)
+    store = res.scalars().first()
+    if store:
+        store.encrypted_credentials_ref = encrypt_token(access_token)
+    else:
+        from app.modules.identity.models import Organization
+        org_stmt = select(Organization).order_by(Organization.created_at.asc())
+        org_res = await db.execute(org_stmt)
+        org = org_res.scalars().first()
+        org_id = org.id if org else uuid.UUID("00000000-0000-0000-0000-000000000001")
+        store = Store(
+            org_id=org_id,
+            platform="shopify",
+            external_store_id=clean_shop,
+            encrypted_credentials_ref=encrypt_token(access_token),
+        )
+        db.add(store)
+
+    await db.commit()
+
+    return HTMLResponse(
+        status_code=200,
+        content=f"<html><body style='font-family:sans-serif;padding:40px;background:#f0fdf4;color:#166534'><h2>Shopify Store Connected Successfully!</h2><p>Store <strong>{clean_shop}</strong> is now securely authenticated with ShelfWise.</p><p>You can close this tab and return to the ShelfWise dashboard or Swagger UI to sync products.</p></body></html>",
     )
 
 
@@ -142,7 +220,8 @@ async def sync_shopify_catalog(
     """
     Executes catalog read-sync against Shopify.
     """
-    if payload.store_id:
+    DUMMY_SWAGGER_UUID = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+    if payload.store_id and str(payload.store_id) != DUMMY_SWAGGER_UUID:
         stmt = select(Store).where(and_(Store.id == payload.store_id, Store.org_id == org_id))
     else:
         stmt = (

@@ -21,6 +21,15 @@ class ExportJobCreate(BaseModel):
         description="Whether to include _shelfwise_source_hash and _shelfwise_audit_score in CSV export",
     )
 
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "export_type": "CSV",
+                "include_traceability_columns": True,
+            }
+        }
+    }
+
 
 class ExportJobResponse(BaseModel):
     """

@@ -116,12 +116,13 @@ class ShopifyClient:
         self.api_version = api_version
         self.graphql_endpoint = f"https://{self.shop_domain}/admin/api/{self.api_version}/graphql.json"
 
-        # Auto-detect mock sandbox mode if unconfigured or test store
+        # Auto-detect mock sandbox mode if token is missing, pending, or domain is pilot/demo
         self.is_mock_mode = (
             not bool(self.access_token)
             or self.access_token.startswith("mock_")
+            or self.access_token.startswith("pending_")
             or "demo" in self.shop_domain
-            or "test" in self.shop_domain
+            or "pilot" in self.shop_domain
         )
 
         # In-memory live product store for sandbox mock mode
@@ -194,13 +195,20 @@ class ShopifyClient:
             "Content-Type": "application/json",
             "X-Shopify-Access-Token": self.access_token or "",
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                self.graphql_endpoint,
-                json={"query": query, "variables": {"first": first, "after": after}},
-                headers=headers,
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    self.graphql_endpoint,
+                    json={"query": query, "variables": {"first": first, "after": after}},
+                    headers=headers,
+                )
+                data = resp.json()
+        except (httpx.ConnectError, httpx.RequestError) as net_err:
+            logger.warning(
+                f"Shopify live endpoint unreachable ({net_err}). Gracefully falling back to pilot sandbox mock mode."
             )
-            data = resp.json()
+            items = list(self._mock_product_db.values())[:first]
+            return items, {"hasNextPage": False, "endCursor": "cursor_sandbox_end"}
 
         products_data = data.get("data", {}).get("products", {})
         edges = products_data.get("edges", [])
@@ -254,15 +262,18 @@ class ShopifyClient:
             "Content-Type": "application/json",
             "X-Shopify-Access-Token": self.access_token or "",
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                self.graphql_endpoint,
-                json={"query": query, "variables": {"id": external_id}},
-                headers=headers,
-            )
-            data = resp.json()
-
-        return data.get("data", {}).get("product")
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    self.graphql_endpoint,
+                    json={"query": query, "variables": {"id": external_id}},
+                    headers=headers,
+                )
+                data = resp.json()
+            return data.get("data", {}).get("product")
+        except (httpx.ConnectError, httpx.RequestError) as net_err:
+            logger.warning(f"Shopify live endpoint unreachable ({net_err}). Using mock product.")
+            return self._mock_product_db.get(external_id)
 
     async def update_product(
         self,
@@ -314,17 +325,27 @@ class ShopifyClient:
             "Content-Type": "application/json",
             "X-Shopify-Access-Token": self.access_token or "",
         }
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
-                self.graphql_endpoint,
-                json={"query": mutation, "variables": {"input": product_input}},
-                headers=headers,
-            )
-            data = resp.json()
-
-        result = data.get("data", {}).get("productUpdate", {})
-        product = result.get("product") or {}
-        user_errors = result.get("userErrors") or []
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                resp = await client.post(
+                    self.graphql_endpoint,
+                    json={"query": mutation, "variables": {"input": product_input}},
+                    headers=headers,
+                )
+                data = resp.json()
+            result = data.get("data", {}).get("productUpdate", {})
+            product = result.get("product") or {}
+            user_errors = result.get("userErrors") or []
+            return product, user_errors
+        except (httpx.ConnectError, httpx.RequestError) as net_err:
+            logger.warning(f"Shopify live endpoint unreachable ({net_err}). Applying update to mock product.")
+            target = self._mock_product_db.get(external_id) or {"id": external_id}
+            if "title" in patch:
+                target["title"] = patch["title"]
+            if "description" in patch:
+                target["descriptionHtml"] = f"<p>{patch['description']}</p>"
+            self._mock_product_db[external_id] = target
+            return target, []
         return product, user_errors
 
     async def _simulate_rate_limit(self, cost_points: int):

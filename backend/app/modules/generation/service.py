@@ -82,9 +82,16 @@ class GenerationService:
             .where(Product.org_id == org_id)
             .options(selectinload(Product.versions))
         )
+        # Filter out Swagger UI default placeholder UUIDs
+        DUMMY_SWAGGER_UUID = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
         if product_ids:
-            stmt = stmt.where(Product.id.in_(product_ids))
-        if store_id:
+            clean_product_ids = [
+                pid for pid in product_ids
+                if str(pid) != DUMMY_SWAGGER_UUID
+            ]
+            if clean_product_ids:
+                stmt = stmt.where(Product.id.in_(clean_product_ids))
+        if store_id and str(store_id) != DUMMY_SWAGGER_UUID:
             stmt = stmt.where(Product.store_id == store_id)
 
         result = await db.execute(stmt)
@@ -184,7 +191,10 @@ class GenerationService:
                 usage={"tokens_consumed": 0, "duration_seconds": 0.0, "approximate_cost_usd": 0.0},
             )
 
-        adapter = get_llm_adapter(model_id=request.model_id)
+        model_id = request.model_id
+        if model_id in ("string", "", None):
+            model_id = None
+        adapter = get_llm_adapter(model_id=model_id)
 
         total_tokens = 0
         total_duration = 0.0
@@ -228,6 +238,13 @@ class GenerationService:
                 user_prompt=user_prompt,
                 response_schema=SuggestionStructuredOutput,
             )
+
+            if not isinstance(raw_output, dict):
+                raw_output = {}
+
+            # Ensure version id is pinned to avoid schema validation drops
+            if not raw_output.get("product_version_id"):
+                raw_output["product_version_id"] = str(version.id)
 
             total_tokens += usage.total_tokens
             total_duration += usage.duration_seconds

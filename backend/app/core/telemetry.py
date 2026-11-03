@@ -94,7 +94,16 @@ class TelemetryMiddleware(BaseHTTPMiddleware):
                     "status_code": 500,
                 },
             )
-            raise exc
+            from fastapi.responses import JSONResponse
+            return JSONResponse(
+                status_code=500,
+                content={"detail": f"{type(exc).__name__}: {str(exc)}"},
+                headers={
+                    "X-Correlation-ID": correlation_id,
+                    "traceparent": f"00-{trace_id}-{span_id}-01",
+                    "Server-Timing": f"total;dur={duration_ms:.2f}",
+                },
+            )
         finally:
             correlation_id_ctx.reset(token_cid)
             tenant_id_ctx.reset(token_tid)

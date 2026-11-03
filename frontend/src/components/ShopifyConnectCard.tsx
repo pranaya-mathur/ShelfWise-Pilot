@@ -11,6 +11,10 @@ import {
   History,
   Check,
   XCircle,
+  ExternalLink,
+  ArrowRight,
+  PackageCheck,
+  Clock,
 } from "lucide-react";
 import {
   ShopifyStoreStatusResponse,
@@ -56,7 +60,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
       setApprovedChangesets(cs || []);
       setPublishJobs(jobs || []);
     } catch (e) {
-      // offline / api error handle
+      // API standby fallback
     }
   };
 
@@ -72,7 +76,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
       await connectShopifyStore(shopDomainInput.trim());
       await loadData();
     } catch (err: any) {
-      alert(`Connection failed: ${err.message}`);
+      alert(`Store connection failed: ${err.message}`);
     } finally {
       setConnecting(false);
     }
@@ -88,7 +92,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
       await loadData();
       if (onSyncComplete) onSyncComplete();
     } catch (err: any) {
-      alert(`Sync failed: ${err.message}`);
+      alert(`Catalog sync failed: ${err.message}`);
     } finally {
       setSyncing(false);
     }
@@ -100,132 +104,181 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
     try {
       const job = await publishChangesetToShopify(csId, status?.store_id);
       if (job.status === "FAILED") {
-        setLastConflictError(job.error_message || "Preflight check failed: store product was modified.");
+        setLastConflictError(
+          job.error_message ||
+            "Safety check notice: This product was modified in Shopify since the last scan. Run 'Sync Store Catalog' to get the latest version before publishing."
+        );
       }
       await loadData();
     } catch (err: any) {
-      setLastConflictError(err.message || "Publishing failed");
+      setLastConflictError(err.message || "Publishing to Shopify failed");
     } finally {
       setPublishingId(null);
     }
   };
 
+  const isConnected = Boolean(status?.is_connected);
+
   return (
-    <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-5 shadow-sm space-y-6 transition-colors">
-      {/* Top Banner: Connection & Store Status */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
+    <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 shadow-sm space-y-6 transition-colors">
+      {/* 1. Header Banner & Store Connection Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div className="flex items-center space-x-3">
-          <div className="p-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-600 dark:text-emerald-400">
-            <Store className="w-5 h-5" />
+          <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-emerald-600 dark:text-emerald-400 shrink-0">
+            <Store className="w-6 h-6" />
           </div>
           <div>
             <div className="flex items-center space-x-2">
-              <h2 className="text-sm font-bold text-slate-900 dark:text-white">Shopify Store Integration</h2>
-              <span className="text-[10px] px-2 py-0.5 rounded font-medium bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20">
-                Connected
+              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white tracking-tight">
+                Shopify Store Sync Hub
+              </h2>
+              <span
+                className={`text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
+                  isConnected
+                    ? "bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border-emerald-200 dark:border-emerald-500/20"
+                    : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700"
+                }`}
+              >
+                {isConnected ? "Connected & Active" : "Disconnected"}
               </span>
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Sync products from your Shopify catalog and publish approved improvements with safe version verification.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-xl leading-relaxed">
+              Synchronize your Shopify catalog listings and publish approved enhancements with automated store safety verification.
             </p>
           </div>
         </div>
 
-        {/* Store Domain & Reconnect */}
-        <div className="flex items-center space-x-2">
+        {/* Store Domain Connection Form */}
+        <div className="flex items-center space-x-2 self-start lg:self-auto">
           <input
             type="text"
             value={shopDomainInput}
             onChange={(e) => setShopDomainInput(e.target.value)}
             placeholder="store.myshopify.com"
-            className="text-xs text-slate-900 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-800 focus:outline-none focus:border-emerald-500 font-mono w-56"
+            className="text-xs text-slate-900 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-800 focus:outline-none focus:border-emerald-500 font-mono w-56 sm:w-64"
           />
           <button
             onClick={handleConnect}
             disabled={connecting}
-            className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold border border-slate-200 dark:border-slate-700 transition-all flex items-center space-x-1"
+            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-all flex items-center space-x-1.5"
           >
-            {connecting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <span>Connect</span>}
+            {connecting ? (
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Store className="w-3.5 h-3.5" />
+            )}
+            <span>{connecting ? "Connecting..." : "Connect"}</span>
           </button>
         </div>
       </div>
 
-      {/* Metric Cards Row */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        {/* Status Pill */}
-        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
-            Store Status
-          </div>
-          <div className="flex items-center space-x-2 pt-0.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-              {status?.is_connected ? "Connected & Active" : "Disconnected"}
+      {/* 2. Three-Step Lifecycle Stepper */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        {/* Step 1: Connect Store */}
+        <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Step 1: Connect
             </span>
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-            Store: {status?.external_store_id || "None"}
+          <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            Store Linked
           </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+            {status?.external_store_id || "demo-acme-pilot.myshopify.com"}
+          </p>
         </div>
 
-        {/* Total Synced */}
-        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1">
-          <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
-            Products Synced
+        {/* Step 2: Catalog Sync */}
+        <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Step 2: Sync Products
+            </span>
+            <PackageCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <div className="text-xl font-bold font-mono text-slate-900 dark:text-white pt-0.5">
-            {status?.total_products ?? 0}
+          <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            {status?.total_products ?? 0} Products Synced
           </div>
-          <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
-            Last sync status: <span className="font-medium text-emerald-600 dark:text-emerald-400">Up to date</span>
-          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Catalog is scanned and ready for AI optimization
+          </p>
         </div>
 
-        {/* Sync Trigger Card */}
-        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col justify-between">
-          <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold">
-            Catalog Sync
+        {/* Step 3: Publish Updates */}
+        <div className="p-4 rounded-xl bg-slate-50/80 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+              Step 3: Publish
+            </span>
+            <Send className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
           </div>
-          <button
-            onClick={handleSync}
-            disabled={syncing}
-            className="mt-2 w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center space-x-1.5 shadow-sm transition-all"
-          >
-            {syncing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-            <span>{syncing ? "Syncing Store Products..." : "Sync Store Catalog"}</span>
-          </button>
+          <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            {approvedChangesets.length} Approved Updates
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Ready to push verified improvements to store
+          </p>
         </div>
+      </div>
+
+      {/* 3. Catalog Sync Trigger Bar */}
+      <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 block">
+            Sync Products from Shopify
+          </span>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Fetches current listings, titles, specifications, and images directly from your store.
+          </p>
+        </div>
+
+        <button
+          onClick={handleSync}
+          disabled={syncing}
+          className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center space-x-1.5 shadow-sm transition-all shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+          <span>{syncing ? "Syncing Store Products..." : "Sync Store Catalog"}</span>
+        </button>
       </div>
 
       {/* Sync Result Feedback Toast */}
       {syncResult && (
-        <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-xs text-emerald-800 dark:text-emerald-300 flex items-center justify-between">
+        <div className="p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-xs text-emerald-900 dark:text-emerald-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2 animate-in fade-in duration-200">
           <div className="flex items-center space-x-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-            <span>{syncResult.message}</span>
+            <span className="font-semibold">{syncResult.message}</span>
           </div>
-          <div className="flex items-center space-x-3 text-[11px] text-emerald-700 dark:text-emerald-400 font-medium">
-            <span>+{syncResult.new_products} new</span>
-            <span>~{syncResult.updated_products} updated</span>
-            <span>={syncResult.skipped_unchanged} unchanged</span>
+          <div className="flex items-center space-x-3 text-[11px] font-medium self-end sm:self-auto">
+            <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-mono">
+              +{syncResult.new_products} New
+            </span>
+            <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-mono">
+              ~{syncResult.updated_products} Updated
+            </span>
+            <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
+              ={syncResult.skipped_unchanged} Unchanged
+            </span>
           </div>
         </div>
       )}
 
-      {/* Conflict Error Banner */}
+      {/* Conflict Error Notice */}
       {lastConflictError && (
-        <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-800 dark:text-rose-300 space-y-1">
-          <div className="flex items-center space-x-2 font-semibold">
+        <div className="p-4 rounded-xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-900 dark:text-rose-300 space-y-1.5 animate-in fade-in duration-200">
+          <div className="flex items-center space-x-2 font-bold text-rose-800 dark:text-rose-200">
             <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-            <span>Product Modified Externally</span>
+            <span>Store Modification Detected</span>
           </div>
-          <p className="text-[11px] text-rose-700 dark:text-rose-200 leading-relaxed pl-6">
+          <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed pl-6">
             {lastConflictError}
           </p>
         </div>
       )}
 
-      {/* Ready to Publish Section */}
+      {/* 4. Ready to Publish Section */}
       <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
         <div className="flex items-center justify-between">
           <div>
@@ -234,9 +287,10 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
               <span>Ready to Publish (Approved Updates)</span>
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Only publishes fields you personally reviewed and approved. Product changes are verified before writing.
+              Only updates you personally approved will be pushed. Live product versions are verified before writing.
             </p>
           </div>
+
           <button
             onClick={loadData}
             className="text-xs text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200 flex items-center space-x-1"
@@ -247,40 +301,45 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
         </div>
 
         {approvedChangesets.length === 0 ? (
-          <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 text-center text-xs text-slate-500 dark:text-slate-400">
-            No approved updates currently waiting to publish. Go to &apos;Review & Approve&apos; to sign off on suggestions.
+          <div className="p-6 rounded-xl bg-slate-50/70 dark:bg-slate-950/40 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400 space-y-1">
+            <p className="font-semibold text-slate-700 dark:text-slate-300">
+              No approved updates currently waiting to publish
+            </p>
+            <p className="text-[11px]">
+              Go to &apos;Review & Approve&apos; to sign off on AI improvements.
+            </p>
           </div>
         ) : (
-          <div className="space-y-2">
-            {approvedChangesets.slice(0, 5).map((cs) => {
+          <div className="space-y-2.5">
+            {approvedChangesets.map((cs) => {
               const patchKeys = Object.keys(cs.applied_patch || {});
               const isPublishing = publishingId === cs.id;
 
               return (
                 <div
                   key={cs.id}
-                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="p-4 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-slate-300 dark:hover:border-slate-700 transition-all"
                 >
-                  <div className="space-y-1">
+                  <div className="space-y-1.5">
                     <div className="flex items-center space-x-2">
-                      <span className="text-xs font-mono font-bold text-slate-900 dark:text-white">
-                        SKU: {cs.sku}
+                      <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white border border-slate-200 dark:border-slate-700">
+                        {cs.sku}
                       </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded font-medium bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20">
-                        Ready to Push
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20">
+                        Ready to Publish
                       </span>
                     </div>
 
                     <div className="text-xs text-slate-700 dark:text-slate-300">
                       Approved Fields:{" "}
-                      <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
                         {patchKeys.join(", ") || "None"}
                       </span>
                     </div>
 
                     {cs.applied_patch?.title && (
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-md">
-                        Title: &ldquo;{cs.applied_patch.title}&rdquo;
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-lg">
+                        Suggested Title: &ldquo;{cs.applied_patch.title}&rdquo;
                       </div>
                     )}
                   </div>
@@ -288,7 +347,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
                   <button
                     onClick={() => handlePublish(cs.id)}
                     disabled={isPublishing}
-                    className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all shrink-0"
+                    className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center justify-center space-x-1.5 shadow-sm transition-all shrink-0 self-end sm:self-auto"
                   >
                     {isPublishing ? (
                       <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -304,39 +363,41 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
         )}
       </div>
 
-      {/* Publish Activity Table */}
+      {/* 5. Live Publish Activity Log */}
       <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-300 flex items-center space-x-1.5">
           <History className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          <span>Recent Publishing Activity</span>
+          <span>Publishing History & Store Verification</span>
         </h3>
 
         {publishJobs.length === 0 ? (
-          <div className="p-3 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400 bg-slate-50/50 dark:bg-slate-950/30 rounded-xl border border-slate-200 dark:border-slate-800">
             No updates published to Shopify yet.
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-100 dark:bg-slate-900/60 text-slate-600 dark:text-slate-400 text-[11px] uppercase tracking-wider border-b border-slate-200 dark:border-slate-800">
                 <tr>
-                  <th className="p-2.5">Update ID</th>
-                  <th className="p-2.5">Status</th>
-                  <th className="p-2.5">Store Check</th>
-                  <th className="p-2.5">Verified on Store</th>
-                  <th className="p-2.5">Updated Fields</th>
-                  <th className="p-2.5">Completed</th>
+                  <th className="p-3">Update ID</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3">Store Safety Check</th>
+                  <th className="p-3">Live Verified</th>
+                  <th className="p-3">Updated Fields</th>
+                  <th className="p-3">Completed At</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60 text-[11px]">
-                {publishJobs.slice(0, 5).map((job) => {
+                {publishJobs.map((job) => {
                   const isSuccess = job.status === "SUCCEEDED";
                   const isFailed = job.status === "FAILED";
 
                   return (
                     <tr key={job.id} className="hover:bg-slate-100/50 dark:hover:bg-slate-900/40">
-                      <td className="p-2.5 font-mono text-slate-600 dark:text-slate-300">{job.id.substring(0, 8)}...</td>
-                      <td className="p-2.5">
+                      <td className="p-3 font-mono text-slate-600 dark:text-slate-300 font-semibold">
+                        {job.id.substring(0, 8)}...
+                      </td>
+                      <td className="p-3">
                         <span
                           className={`px-2 py-0.5 rounded font-semibold text-[10px] ${
                             isSuccess
@@ -349,11 +410,11 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
                           {job.status}
                         </span>
                       </td>
-                      <td className="p-2.5">
+                      <td className="p-3">
                         {job.preflight_passed ? (
                           <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center space-x-1">
                             <Check className="w-3 h-3" />
-                            <span>Passed</span>
+                            <span>Passed ✓</span>
                           </span>
                         ) : (
                           <span className="text-rose-600 dark:text-rose-400 font-medium flex items-center space-x-1">
@@ -362,17 +423,20 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
                           </span>
                         )}
                       </td>
-                      <td className="p-2.5">
+                      <td className="p-3">
                         {job.verified_live ? (
-                          <span className="text-emerald-600 dark:text-emerald-400 font-medium">Verified</span>
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center space-x-1">
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>Verified on Store</span>
+                          </span>
                         ) : (
-                          <span className="text-slate-400">Pending</span>
+                          <span className="text-slate-400">Pending Check</span>
                         )}
                       </td>
-                      <td className="p-2.5 text-slate-700 dark:text-slate-300">
+                      <td className="p-3 text-slate-700 dark:text-slate-300 font-medium">
                         {job.published_fields?.join(", ") || "-"}
                       </td>
-                      <td className="p-2.5 text-slate-500 dark:text-slate-400">
+                      <td className="p-3 text-slate-500 dark:text-slate-400">
                         {job.completed_at
                           ? new Date(job.completed_at).toLocaleTimeString()
                           : "-"}

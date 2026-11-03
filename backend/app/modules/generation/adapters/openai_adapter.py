@@ -118,6 +118,8 @@ class OpenAIAdapter(LLMAdapter):
         duration = time.perf_counter() - start_time
         try:
             parsed_data = json.loads(raw_content)
+            if not isinstance(parsed_data, dict):
+                parsed_data = {}
         except Exception:
             parsed_data = {}
 

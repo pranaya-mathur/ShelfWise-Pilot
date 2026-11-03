@@ -50,6 +50,16 @@ class BulkDecisionCreate(BaseModel):
         max_length=500,
     )
 
+    model_config = {
+        "json_schema_extra": {
+            "example": {
+                "suggestion_ids": [],
+                "decision": "APPROVE",
+                "approved_fields": ["title", "description"],
+            }
+        }
+    }
+
 
 class ReviewDecisionResponse(BaseModel):
     """
