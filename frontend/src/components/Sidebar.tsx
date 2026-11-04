@@ -63,7 +63,7 @@ export default function Sidebar({
       id: "upload",
       label: "Import Products",
       icon: UploadCloud,
-      badge: "CSV / Excel",
+      badge: "URL / CSV",
       highlightBadge: false,
     },
     {

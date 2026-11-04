@@ -3,7 +3,7 @@ import io
 import json
 import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, Query, UploadFile, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -17,8 +17,17 @@ from app.modules.catalog.schemas import (
     CatalogImportResponse,
     CatalogImportStatusResponse,
     ProductResponse,
+    URLImportCreateRequest,
+    URLImportJobResponse,
+    URLImportJobStatusResponse,
 )
-from app.modules.catalog.service import create_import_job, execute_direct_file_ingestion
+from app.modules.catalog.service import (
+    create_import_job,
+    execute_direct_file_ingestion,
+    create_url_import_job,
+    get_url_import_job_details,
+    process_url_import_batch,
+)
 from app.modules.audit.models import AuditResult, Issue
 from app.modules.audit.schemas import IssueResponse
 
@@ -180,6 +189,135 @@ async def upload_direct_file(
         catalog_import.error_summary = [{"error_code": "INGESTION_ERROR", "error_message": str(e)}]
         await db.commit()
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+
+
+# ==============================================================================
+# Solution Extension v1.1: URL Catalog Ingestion API (Section 05)
+# ==============================================================================
+
+async def run_background_url_batch(org_id: uuid.UUID, import_id: uuid.UUID):
+    """Worker task executed asynchronously outside interactive request cycle."""
+    from app.core.database import AsyncSessionLocal, get_async_db
+    from app.main import app
+    if get_async_db in app.dependency_overrides:
+        override_fn = app.dependency_overrides[get_async_db]
+        gen = override_fn()
+        session = await gen.__anext__()
+        try:
+            await process_url_import_batch(db=session, org_id=org_id, import_id=import_id)
+        finally:
+            try:
+                await gen.__anext__()
+            except (StopAsyncIteration, Exception):
+                pass
+        return
+
+    async with AsyncSessionLocal() as session:
+        await process_url_import_batch(db=session, org_id=org_id, import_id=import_id)
+
+
+@catalog_router.post(
+    "/url-imports",
+    response_model=URLImportJobResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def create_url_import(
+    request: URLImportCreateRequest,
+    background_tasks: BackgroundTasks,
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Blueprint v1.1 Section 05 Contract: POST /v1/catalogs/url-imports
+    Accepts 1 to 20 product page URLs.
+    Validates protocol, applies SSRF defense guard, initializes CatalogImport in QUEUED state,
+    and initializes individual URLImportItem records for partial batch resilience.
+    Enqueues async background task for bounded fetching and structured extraction.
+    """
+    if not request.urls:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The 'urls' list cannot be empty.",
+        )
+
+    if len(request.urls) > 20:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Batch limit exceeded. A maximum of 20 URLs may be submitted per import job.",
+        )
+
+    catalog_import, url_items = await create_url_import_job(
+        db=db,
+        org_id=org_id,
+        urls=request.urls,
+        run_audit_after_import=request.run_audit_after_import,
+        source_label=request.source_label,
+        store_id=request.store_id,
+        idempotency_key=idempotency_key,
+    )
+
+    # Enqueue native FastAPI background extraction worker only for fresh jobs
+    if catalog_import.status == "QUEUED":
+        background_tasks.add_task(
+            run_background_url_batch,
+            org_id=org_id,
+            import_id=catalog_import.id,
+        )
+
+    return URLImportJobResponse(
+        url_import_id=catalog_import.id,
+        status=catalog_import.status,
+        total_urls=len(url_items),
+        status_url=f"/v1/catalogs/url-imports/{catalog_import.id}",
+        created_at=catalog_import.created_at,
+    )
+
+
+@catalog_router.post(
+    "/url-imports/{import_id}/process",
+    response_model=URLImportJobStatusResponse,
+)
+async def process_url_import_sync(
+    import_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Direct synchronous execution of extraction and normalization for a queued batch.
+    Used for immediate demo workflows and deterministic integration test suites.
+    """
+    await process_url_import_batch(db=db, org_id=org_id, import_id=import_id)
+    job_details = await get_url_import_job_details(db=db, org_id=org_id, import_id=import_id)
+    if not job_details:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"URL import job '{import_id}' not found",
+        )
+    return job_details
+
+
+@catalog_router.get(
+    "/url-imports/{import_id}",
+    response_model=URLImportJobStatusResponse,
+)
+async def get_url_import_status(
+    import_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+):
+    """
+    Blueprint v1.1 Section 05 Contract: GET /v1/catalogs/url-imports/{id}
+    Retrieves real-time batch progress, overall state, total/succeeded/failed counts,
+    and granular per-URL status items.
+    """
+    job_details = await get_url_import_job_details(db=db, org_id=org_id, import_id=import_id)
+    if not job_details:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"URL import job '{import_id}' not found",
+        )
+    return job_details
 
 
 # ==============================================================================

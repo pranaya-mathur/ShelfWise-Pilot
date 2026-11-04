@@ -1,6 +1,7 @@
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import String, Integer, ForeignKey, JSON, Uuid
+from sqlalchemy import String, Integer, ForeignKey, JSON, Uuid, DateTime
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base, TimestampMixin
@@ -42,8 +43,9 @@ class Store(Base, TimestampMixin):
 
 class CatalogImport(Base, TimestampMixin):
     """
-    Catalog import job record per Blueprint Section 08.
+    Catalog import job record per Blueprint Section 08 & Solution Extension v1.1.
     State transitions: CREATED -> UPLOADED -> VALIDATING -> NORMALIZING -> READY (or FAILED).
+    Supports sources: 'file_upload', 'PRODUCT_URL', 'BULK_URL', 'shopify'.
     """
     __tablename__ = "catalog_imports"
 
@@ -81,6 +83,13 @@ class CatalogImport(Base, TimestampMixin):
         JSON().with_variant(JSONB, "postgresql"),
         nullable=False,
         default=list,
+    )
+
+    # Relationships
+    url_items: Mapped[List["URLImportItem"]] = relationship(
+        "URLImportItem",
+        back_populates="catalog_import",
+        cascade="all, delete-orphan",
     )
 
     def __repr__(self) -> str:
@@ -131,8 +140,9 @@ class Product(Base, TimestampMixin):
 
 class ProductVersion(Base, TimestampMixin):
     """
-    Immutable product version snapshot per Blueprint Section 08.
-    Stores raw canonical snapshot JSONB with SHA-256 checksum for cryptographic immutability.
+    Immutable product version snapshot per Blueprint Section 08 & Solution Extension v1.1.
+    Stores raw canonical snapshot JSONB with SHA-256 checksum for cryptographic immutability,
+    source URL provenance, and extraction metadata.
     """
     __tablename__ = "product_versions"
 
@@ -155,6 +165,15 @@ class ProductVersion(Base, TimestampMixin):
     checksum: Mapped[str] = mapped_column(String(64), nullable=False)  # SHA-256
     origin: Mapped[str] = mapped_column(String(100), nullable=False, default="csv_import")
 
+    # Extension v1.1 Fields: URL Source & Provenance
+    source_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    extractor_version: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    field_provenance: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+
     # Relationships
     product: Mapped["Product"] = relationship("Product", back_populates="versions")
     suggestions: Mapped[List["Suggestion"]] = relationship(  # type: ignore[name-defined]
@@ -165,3 +184,71 @@ class ProductVersion(Base, TimestampMixin):
 
     def __repr__(self) -> str:
         return f"<ProductVersion id={self.id} product_id={self.product_id} seq={self.version_seq}>"
+
+
+class URLImportItem(Base, TimestampMixin):
+    """
+    URL Import Item model per Solution Extension v1.1 Section 06.
+    Tracks granular per-URL status, warnings, and audit linkages for partial batch resilience.
+    """
+    __tablename__ = "url_import_items"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("organizations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    import_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid,
+        ForeignKey("catalog_imports.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    normalized_url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    item_status: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="QUEUED"
+    )  # QUEUED, FETCHING, PARSING, NORMALIZED, AUDITED, FAILED
+    product_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("products.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    product_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("product_versions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    audit_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid,
+        ForeignKey("audit_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    error_code: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    error_message: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    warnings: Mapped[List[str]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=False,
+        default=list,
+    )
+    retry_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=True,
+    )
+
+    # Relationships
+    catalog_import: Mapped["CatalogImport"] = relationship(
+        "CatalogImport", back_populates="url_items"
+    )
+    product: Mapped[Optional["Product"]] = relationship("Product")
+    product_version: Mapped[Optional["ProductVersion"]] = relationship("ProductVersion")
+
+    def __repr__(self) -> str:
+        return f"<URLImportItem id={self.id} status='{self.item_status}' url='{self.normalized_url[:30]}'>"

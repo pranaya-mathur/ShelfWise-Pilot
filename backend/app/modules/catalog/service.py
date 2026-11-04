@@ -1,3 +1,4 @@
+import asyncio
 import io
 import hashlib
 import json
@@ -405,3 +406,397 @@ async def seed_catalog_fixtures_for_org(db: AsyncSession, org_id: uuid.UUID) -> 
 
     await db.commit()
     return created_ids
+
+
+# ==============================================================================
+# Solution Extension v1.1: URL Import Job Service Operations
+# ==============================================================================
+
+async def create_url_import_job(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    urls: List[str],
+    run_audit_after_import: bool = True,
+    source_label: Optional[str] = "direct-url-audit",
+    store_id: Optional[uuid.UUID] = None,
+    idempotency_key: Optional[str] = None,
+) -> Tuple[CatalogImport, List[Any]]:
+    """
+    Creates a new URL import batch job and initializes individual URL item tracking records.
+    Supports idempotency key deduplication per Blueprint Section 05.
+    """
+    from app.modules.catalog.models import URLImportItem
+    from app.modules.catalog.url_ingestion.ssrf import SSRFValidator, SSRFSecurityError
+
+    # 1. Idempotency Check: Return existing job if duplicate key supplied
+    if idempotency_key:
+        stmt = (
+            select(CatalogImport)
+            .options(selectinload(CatalogImport.url_items))
+            .where(CatalogImport.org_id == org_id)
+            .order_by(CatalogImport.created_at.desc())
+            .limit(50)
+        )
+        res = await db.execute(stmt)
+        for existing in res.scalars().all():
+            if existing.field_mapping and existing.field_mapping.get("idempotency_key") == idempotency_key:
+                return existing, existing.url_items
+
+    import_id = uuid.uuid4()
+    source_type = "PRODUCT_URL" if len(urls) == 1 else "BULK_URL"
+
+    field_mapping = {
+        "source_label": source_label or "direct-url-audit",
+        "run_audit": run_audit_after_import,
+    }
+    if idempotency_key:
+        field_mapping["idempotency_key"] = idempotency_key
+
+    catalog_import = CatalogImport(
+        id=import_id,
+        org_id=org_id,
+        store_id=store_id,
+        source=source_type,
+        status="QUEUED",
+        total_rows=len(urls),
+        processed_rows=0,
+        failed_rows=0,
+        field_mapping=field_mapping,
+    )
+    db.add(catalog_import)
+    await db.flush()
+
+    items: List[URLImportItem] = []
+    for raw_url in urls:
+        # Check SSRF and normalize URL
+        try:
+            normalized_url, _ = SSRFValidator.validate_url(raw_url)
+            error_code = None
+            error_message = None
+            item_status = "QUEUED"
+        except SSRFSecurityError as e:
+            normalized_url = raw_url.strip() if isinstance(raw_url, str) else str(raw_url)
+            error_code = e.code
+            error_message = e.message
+            item_status = "FAILED"
+
+        item = URLImportItem(
+            id=uuid.uuid4(),
+            org_id=org_id,
+            import_id=import_id,
+            normalized_url=normalized_url,
+            item_status=item_status,
+            error_code=error_code,
+            error_message=error_message,
+        )
+        db.add(item)
+        items.append(item)
+
+    await db.commit()
+    await db.refresh(catalog_import)
+    return catalog_import, items
+
+
+async def get_url_import_job_details(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    import_id: uuid.UUID,
+) -> Optional[Dict[str, Any]]:
+    """
+    Fetches the status and per-URL item breakdown of a URL import batch job.
+    """
+    from app.modules.catalog.models import URLImportItem
+
+    stmt = (
+        select(CatalogImport)
+        .options(
+            selectinload(CatalogImport.url_items).selectinload(URLImportItem.product_version)
+        )
+        .where(CatalogImport.id == import_id, CatalogImport.org_id == org_id)
+    )
+    res = await db.execute(stmt)
+    catalog_import = res.scalar_one_or_none()
+
+    if not catalog_import:
+        return None
+
+    items = catalog_import.url_items or []
+    succeeded = sum(1 for it in items if it.item_status in ("NORMALIZED", "AUDITED"))
+    failed = sum(1 for it in items if it.item_status == "FAILED")
+
+    return {
+        "import_id": catalog_import.id,
+        "status": catalog_import.status,
+        "source": catalog_import.source,
+        "source_label": catalog_import.field_mapping.get("source_label") if catalog_import.field_mapping else None,
+        "total_count": len(items),
+        "succeeded_count": succeeded,
+        "failed_count": failed,
+        "items": [
+            {
+                "id": it.id,
+                "source_url": it.normalized_url,
+                "item_status": it.item_status,
+                "product_id": it.product_id,
+                "product_version_id": it.product_version_id,
+                "audit_id": it.audit_id,
+                "extracted_title": (
+                    it.product_version.source_snapshot.get("title")
+                    if it.product_version and it.product_version.source_snapshot
+                    else None
+                ),
+                "error_code": it.error_code,
+                "error_message": it.error_message,
+                "warnings": it.warnings or [],
+                "created_at": it.created_at,
+                "updated_at": getattr(it, "updated_at", it.created_at),
+            }
+            for it in items
+        ],
+        "created_at": catalog_import.created_at,
+        "updated_at": getattr(catalog_import, "updated_at", catalog_import.created_at),
+    }
+
+
+async def ingest_and_normalize_url_item(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    item_id: uuid.UUID,
+    store_id: Optional[uuid.UUID] = None,
+    run_audit: bool = True,
+) -> Tuple[Optional[Product], Optional[ProductVersion]]:
+    """
+    Vertical slice extraction & normalization for a single URLImportItem:
+    1. Fetches HTML safely via SafeHttpFetcher.
+    2. Extracts structured facts (schema.org/Product JSON-LD -> OpenGraph fallback).
+    3. Builds canonical Product snapshot with cryptographic SHA-256 hash.
+    4. Persists Product and immutable ProductVersion with field provenance JSONB.
+    5. Updates URLImportItem status to NORMALIZED (or FAILED with explicit error_code).
+    6. If run_audit is True, executes 5-dimension deterministic audit and updates status to AUDITED.
+    """
+    from app.modules.catalog.models import URLImportItem
+    from app.modules.catalog.url_ingestion.fetcher import SafeHttpFetcher, FetchError
+    from app.modules.catalog.url_ingestion.extractor import ProductExtractor, ExtractionError
+    from app.modules.catalog.url_ingestion.ssrf import SSRFSecurityError
+    from app.modules.audit.service import execute_audit_run
+
+    item_stmt = select(URLImportItem).where(URLImportItem.id == item_id, URLImportItem.org_id == org_id)
+    res = await db.execute(item_stmt)
+    item = res.scalar_one_or_none()
+    if not item:
+        raise ValueError(f"URLImportItem '{item_id}' not found.")
+
+    item.item_status = "FETCHING"
+    await db.commit()
+
+    # Step 1: Fetch HTML safely with bounded retries for transient errors
+    MAX_RETRIES = 2
+    RETRYABLE_ERROR_CODES = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
+
+    fetch_res = None
+    for attempt in range(MAX_RETRIES + 1):
+        try:
+            fetch_res = await SafeHttpFetcher.fetch(item.normalized_url)
+            break
+        except (SSRFSecurityError, FetchError) as e:
+            if getattr(e, "code", None) in RETRYABLE_ERROR_CODES and attempt < MAX_RETRIES:
+                item.retry_count = attempt + 1
+                await db.commit()
+                await asyncio.sleep(0.1 * (2 ** attempt))
+                continue
+            item.item_status = "FAILED"
+            item.error_code = e.code
+            item.error_message = str(e.message)
+            item.retry_count = attempt
+            await db.commit()
+            return None, None
+        except Exception as e:
+            item.item_status = "FAILED"
+            item.error_code = "UNEXPECTED_FETCH_ERROR"
+            item.error_message = str(e)
+            item.retry_count = attempt
+            await db.commit()
+            return None, None
+
+    # Step 2: Extract structured facts
+    item.item_status = "PARSING"
+    await db.commit()
+
+    try:
+        extracted = ProductExtractor.extract(fetch_res.html_content, fetch_res.final_url)
+    except ExtractionError as e:
+        item.item_status = "FAILED"
+        item.error_code = e.code
+        item.error_message = e.message
+        await db.commit()
+        return None, None
+    except Exception as e:
+        item.item_status = "FAILED"
+        item.error_code = "EXTRACTION_FAILED"
+        item.error_message = str(e)
+        await db.commit()
+        return None, None
+
+    # Step 3: Canonical normalization & SHA-256 checksum
+    snapshot = ProductExtractor.to_canonical_snapshot(extracted, fetch_res.final_url)
+    canonical_json = json.dumps(snapshot, sort_keys=True)
+    checksum = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+
+    # Step 4: Resolve store
+    effective_store_id = store_id
+    if not effective_store_id:
+        store_stmt = select(Store).where(Store.org_id == org_id)
+        store_res = await db.execute(store_stmt)
+        store = store_res.scalars().first()
+        if not store:
+            store = Store(
+                id=uuid.uuid4(),
+                org_id=org_id,
+                platform="web_url",
+                external_store_id="store_url_import",
+            )
+            db.add(store)
+            await db.flush()
+        effective_store_id = store.id
+
+    # Step 5: Lookup or create Product
+    p_stmt = (
+        select(Product)
+        .options(selectinload(Product.versions))
+        .where(Product.sku == extracted.sku, Product.org_id == org_id)
+    )
+    p_res = await db.execute(p_stmt)
+    prod = p_res.scalar_one_or_none()
+
+    if not prod:
+        prod = Product(
+            id=uuid.uuid4(),
+            org_id=org_id,
+            store_id=effective_store_id,
+            sku=extracted.sku,
+            category=extracted.category,
+        )
+        db.add(prod)
+        await db.flush()
+        version_seq = 1
+    else:
+        version_seq = len(prod.versions) + 1 if prod.versions else 1
+
+    # Step 6: Create immutable ProductVersion with provenance
+    version = ProductVersion(
+        id=uuid.uuid4(),
+        product_id=prod.id,
+        version_seq=version_seq,
+        source_snapshot=snapshot,
+        checksum=checksum,
+        origin="url_import",
+        source_url=fetch_res.final_url,
+        fetched_at=fetch_res.fetched_at,
+        extractor_version="url_extractor@1.1.0",
+        field_provenance=extracted.field_provenance,
+    )
+    db.add(version)
+    await db.flush()
+
+    prod.current_version_id = version.id
+    item.product_id = prod.id
+    item.product_version_id = version.id
+    item.warnings = extracted.warnings
+    item.item_status = "NORMALIZED"
+    item.error_code = None
+    item.error_message = None
+    await db.commit()
+
+    # Step 7: Deterministic 5-dimension audit trigger
+    if run_audit:
+        try:
+            audit_run = await execute_audit_run(
+                db=db,
+                org_id=org_id,
+                store_id=effective_store_id,
+                product_ids=[prod.id],
+            )
+            item.audit_id = audit_run.id
+            item.item_status = "AUDITED"
+            await db.commit()
+        except Exception as e:
+            logger.error(f"Audit trigger error for URL item {item_id}: {e}")
+
+    return prod, version
+
+
+async def process_url_import_batch(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    import_id: uuid.UUID,
+) -> CatalogImport:
+    """
+    Processes all items in a URL import batch job.
+    Updates the master CatalogImport status to COMPLETED, PARTIAL_SUCCESS, or FAILED.
+    """
+    from app.modules.catalog.models import URLImportItem
+
+    stmt = (
+        select(CatalogImport)
+        .options(selectinload(CatalogImport.url_items))
+        .where(CatalogImport.id == import_id, CatalogImport.org_id == org_id)
+    )
+    res = await db.execute(stmt)
+    catalog_import = res.scalar_one_or_none()
+    if not catalog_import:
+        raise ValueError(f"CatalogImport '{import_id}' not found.")
+
+    catalog_import.status = "PROCESSING"
+    await db.commit()
+
+    run_audit = catalog_import.field_mapping.get("run_audit", True) if catalog_import.field_mapping else True
+    items = catalog_import.url_items or []
+
+    succeeded = 0
+    failed = 0
+
+    from urllib.parse import urlsplit
+    last_domain_fetch_time: Dict[str, float] = {}
+
+    for item in items:
+        # If item was already failed during pre-flight SSRF check
+        if item.item_status == "FAILED":
+            failed += 1
+            continue
+
+        # Polite rate-limiting: 50ms spacing between sequential calls to same host
+        host = urlsplit(item.normalized_url).hostname or "default"
+        now_ts = asyncio.get_event_loop().time()
+        last_ts = last_domain_fetch_time.get(host, 0.0)
+        time_since = now_ts - last_ts
+        if time_since < 0.05:
+            await asyncio.sleep(0.05 - time_since)
+        last_domain_fetch_time[host] = asyncio.get_event_loop().time()
+
+        prod, ver = await ingest_and_normalize_url_item(
+            db=db,
+            org_id=org_id,
+            item_id=item.id,
+            store_id=catalog_import.store_id,
+            run_audit=run_audit,
+        )
+        if prod and ver:
+            succeeded += 1
+        else:
+            failed += 1
+
+    catalog_import.processed_rows = succeeded
+    catalog_import.failed_rows = failed
+
+    if failed == 0 and succeeded > 0:
+        catalog_import.status = "COMPLETED"
+    elif succeeded > 0:
+        catalog_import.status = "PARTIAL_SUCCESS"
+    else:
+        catalog_import.status = "FAILED"
+
+    await db.commit()
+    await db.refresh(catalog_import)
+    return catalog_import
+
+

@@ -100,6 +100,9 @@ class SuggestionResponse(BaseModel):
     validation_result: Dict[str, Any]
     status: str
     created_at: datetime
+    source_url: Optional[str] = None
+    extractor_version: Optional[str] = None
+    field_provenance: Optional[Dict[str, Any]] = None
 
     model_config = {"from_attributes": True}
 

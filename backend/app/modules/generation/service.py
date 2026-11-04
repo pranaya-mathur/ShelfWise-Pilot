@@ -357,6 +357,9 @@ class GenerationService:
                     validation_result=sugg.validation_result,
                     status=sugg.status,
                     created_at=sugg.created_at,
+                    source_url=version.source_url,
+                    extractor_version=version.extractor_version,
+                    field_provenance=version.field_provenance,
                 )
             )
 

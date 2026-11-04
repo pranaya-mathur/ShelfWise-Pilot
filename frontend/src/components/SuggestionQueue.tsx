@@ -20,6 +20,9 @@ import {
   Split,
   Eye,
   Info,
+  ExternalLink,
+  Globe,
+  Code2,
 } from "lucide-react";
 import {
   SuggestionItem,
@@ -125,6 +128,9 @@ export default function SuggestionQueue({
 
   // Diff view mode toggle per suggestion: 'diff' | 'preview'
   const [diffModes, setDiffModes] = useState<Record<string, "diff" | "preview">>({});
+
+  // URL Provenance drawer state: { [suggestionId]: boolean }
+  const [expandedProvenance, setExpandedProvenance] = useState<Record<string, boolean>>({});
 
   const toggleField = (suggId: string, field: string) => {
     setSelectedFields((prev) => {
@@ -449,8 +455,51 @@ export default function SuggestionQueue({
                         </span>
                       </div>
 
-                      <div className="flex items-center space-x-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>Quality Optimization</span>
+                      <div className="flex items-center space-x-2 text-[11px] text-slate-500 dark:text-slate-400 flex-wrap gap-y-1">
+                        {/* URL Import Provenance Badge (Solution Extension v1.1) */}
+                        {item.source_url ? (
+                          <div className="flex items-center space-x-1.5">
+                            <a
+                              href={item.source_url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 hover:underline font-medium"
+                              title={`Live Source: ${item.source_url}`}
+                            >
+                              <Globe className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span>URL Import</span>
+                              <ExternalLink className="w-2.5 h-2.5 ml-0.5" />
+                            </a>
+
+                            <span className="px-2 py-0.5 rounded-md bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800/60 font-mono text-[10px]">
+                              {item.extractor_version?.includes("jsonld")
+                                ? "schema.org JSON-LD"
+                                : item.extractor_version || "HTML Fallback"}
+                            </span>
+
+                            {item.field_provenance && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedProvenance((prev) => ({
+                                    ...prev,
+                                    [item.id]: !prev[item.id],
+                                  }))
+                                }
+                                className="text-[10px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 underline"
+                              >
+                                {expandedProvenance[item.id]
+                                  ? "Hide Source Evidence"
+                                  : "Inspect Source Evidence"}
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 text-[10px]">
+                            <span>CSV / Catalog Feed</span>
+                          </span>
+                        )}
+
                         <span>•</span>
                         {allPassed ? (
                           <span className="text-emerald-600 dark:text-emerald-400 font-medium flex items-center space-x-1">
@@ -470,6 +519,33 @@ export default function SuggestionQueue({
                           </span>
                         )}
                       </div>
+
+                      {/* Expandable Field Provenance Evidence Ledger */}
+                      {expandedProvenance[item.id] && item.field_provenance && (
+                        <div className="mt-2.5 p-3 rounded-lg bg-slate-100/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 text-[11px] font-mono space-y-1.5 animate-in fade-in duration-150">
+                          <div className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center space-x-1">
+                            <Code2 className="w-3.5 h-3.5 text-blue-500" />
+                            <span>Field Extraction Provenance Ledger:</span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                            {Object.entries(item.field_provenance).map(
+                              ([field, prov]: [string, any]) => (
+                                <div
+                                  key={field}
+                                  className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800/80 flex items-center justify-between"
+                                >
+                                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                                    {field}:
+                                  </span>
+                                  <span className="text-slate-500 dark:text-slate-400 truncate max-w-[150px]">
+                                    {prov?.source || prov?.extractor || "extracted"}
+                                  </span>
+                                </div>
+                              )
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     {/* Status Pill & Diff View Toggle */}

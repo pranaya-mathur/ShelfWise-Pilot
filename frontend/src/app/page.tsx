@@ -9,6 +9,7 @@ import IssueTable from "@/components/IssueTable";
 import PipelineStatus from "@/components/PipelineStatus";
 import SuggestionQueue from "@/components/SuggestionQueue";
 import ExportModal from "@/components/ExportModal";
+import ImportModal from "@/components/ImportModal";
 import ShopifyConnectCard from "@/components/ShopifyConnectCard";
 import PilotReadinessCard from "@/components/PilotReadinessCard";
 import {
@@ -53,6 +54,7 @@ export default function Home() {
   const [loading, setLoading] = useState<boolean>(false);
   const [aiGenerating, setAiGenerating] = useState<boolean>(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -328,6 +330,16 @@ export default function Home() {
                 <span>{aiGenerating ? "Generating..." : "Generate AI Fixes"}</span>
               </button>
 
+              {/* Import Modal Trigger */}
+              <button
+                onClick={() => setIsImportModalOpen(true)}
+                className="px-3 py-1.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+                title="Import products via Single URL, Bulk URLs, or CSV"
+              >
+                <UploadCloud className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>Import Products</span>
+              </button>
+
               {/* Export Modal Trigger */}
               <button
                 onClick={() => setIsExportModalOpen(true)}
@@ -465,69 +477,33 @@ export default function Home() {
           {/* TAB 2: IMPORT PRODUCTS */}
           {activeTab === "upload" && (
             <div className="space-y-6 max-w-4xl mx-auto">
-              {/* Upload Card */}
-              <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center space-y-6 shadow-sm transition-colors">
-                <div className="mx-auto h-16 w-16 rounded-2xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 flex items-center justify-center text-emerald-600 dark:text-emerald-400">
-                  <UploadCloud className="w-8 h-8" />
-                </div>
-
-                <div className="space-y-2">
-                  <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                    Import Product Catalog
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-                    Upload your product feed in CSV or Excel format. ShelfWise automatically maps standard product columns and initiates a quality scan.
-                  </p>
-                </div>
-
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-                  <button
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={loading}
-                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center justify-center space-x-2 shadow-sm transition-all"
-                  >
-                    <UploadCloud className="w-4 h-4" />
-                    <span>Choose CSV / Excel File</span>
-                  </button>
-
-                  <button
-                    onClick={handleSeedCatalog}
-                    disabled={loading}
-                    className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center justify-center space-x-2 transition-all"
-                  >
-                    <Layers className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    <span>Load Demo Catalog</span>
-                  </button>
-                </div>
-
-                {uploadStatus && (
-                  <div className="p-3 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/20 text-xs font-medium text-emerald-800 dark:text-emerald-300">
-                    {uploadStatus}
-                  </div>
-                )}
-              </div>
+              <ImportModal
+                isEmbedded={true}
+                onImportComplete={loadAuditData}
+                onNavigateTab={setActiveTab}
+              />
 
               {/* 3 Step Guidance */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
                   <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Step 1</div>
-                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Upload Feed</div>
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Import Source</div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Import standard CSV files with SKU, title, description, and specifications.
+                    Import via live Product URL, bulk URL batch, or standard CSV/Excel feeds.
                   </p>
                 </div>
                 <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
                   <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Step 2</div>
-                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Quality Scan</div>
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">5-D Quality Audit</div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Automatic check for missing details, unclear titles, and unit formatting.
+                    Deterministic checks for completeness, accuracy, clarity, discoverability & policy.
                   </p>
                 </div>
                 <div className="p-4 rounded-xl bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
                   <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Step 3</div>
-                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Smart Fixes</div>
+                  <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">Grounded Fixes</div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Generate fact-checked AI improvements and approve them before publishing.
+                    Review and approve fact-grounded suggestions with side-by-side LCS diffs.
                   </p>
                 </div>
               </div>
@@ -655,6 +631,14 @@ export default function Home() {
             onClose={() => setIsExportModalOpen(false)}
             reviewSummary={reviewSummary}
             latestAuditId={auditRun?.id}
+          />
+
+          {/* 3-Mode Import Switcher & Progress Modal */}
+          <ImportModal
+            isOpen={isImportModalOpen}
+            onClose={() => setIsImportModalOpen(false)}
+            onImportComplete={loadAuditData}
+            onNavigateTab={setActiveTab}
           />
         </main>
       </div>
