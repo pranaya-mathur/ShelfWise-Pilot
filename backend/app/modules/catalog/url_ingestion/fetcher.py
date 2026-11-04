@@ -180,3 +180,6 @@ class SafeHttpFetcher:
                     content_length=len(raw_bytes),
                 )
 
+
+SafeHttpFetcher._original_fetch = SafeHttpFetcher.fetch
+

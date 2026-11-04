@@ -27,3 +27,6 @@ httpx>=0.27.0,<0.29.0
 # Testing & Verification
 pytest>=8.0.0,<8.4.0
 pytest-asyncio>=0.23.0,<0.25.0
+
+# Web Scraping & Crawling
+scrapy>=2.11.0,<3.0.0

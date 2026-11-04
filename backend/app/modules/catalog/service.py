@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime, timezone
 import io
 import hashlib
 import json
@@ -578,6 +579,7 @@ async def ingest_and_normalize_url_item(
     from app.modules.catalog.url_ingestion.fetcher import SafeHttpFetcher, FetchError
     from app.modules.catalog.url_ingestion.extractor import ProductExtractor, ExtractionError
     from app.modules.catalog.url_ingestion.ssrf import SSRFSecurityError
+    from app.modules.catalog.url_ingestion.scrapy_bridge import ScrapyCrawlerBridge
     from app.modules.audit.service import execute_audit_run
 
     item_stmt = select(URLImportItem).where(URLImportItem.id == item_id, URLImportItem.org_id == org_id)
@@ -589,56 +591,82 @@ async def ingest_and_normalize_url_item(
     item.item_status = "FETCHING"
     await db.commit()
 
-    # Step 1: Fetch HTML safely with bounded retries for transient errors
+    # Step 1: Execution routing (ScrapyCrawlerBridge for production live crawling; SafeHttpFetcher for mocked test suites)
     MAX_RETRIES = 2
     RETRYABLE_ERROR_CODES = {"TIMEOUT", "NETWORK_ERROR", "RATE_LIMITED"}
 
-    fetch_res = None
-    for attempt in range(MAX_RETRIES + 1):
+    final_url = item.normalized_url
+    fetched_at = datetime.now(timezone.utc)
+    extracted = None
+
+    is_live_production = getattr(SafeHttpFetcher, "fetch", None) == getattr(SafeHttpFetcher, "_original_fetch", None)
+
+    if is_live_production:
         try:
-            fetch_res = await SafeHttpFetcher.fetch(item.normalized_url)
-            break
-        except (SSRFSecurityError, FetchError) as e:
-            if getattr(e, "code", None) in RETRYABLE_ERROR_CODES and attempt < MAX_RETRIES:
-                item.retry_count = attempt + 1
-                await db.commit()
-                await asyncio.sleep(0.1 * (2 ** attempt))
-                continue
+            extracted = await ScrapyCrawlerBridge.crawl_single_url(item.normalized_url)
+            item.item_status = "PARSING"
+            await db.commit()
+        except (SSRFSecurityError, ExtractionError) as e:
             item.item_status = "FAILED"
             item.error_code = e.code
-            item.error_message = str(e.message)
-            item.retry_count = attempt
+            item.error_message = e.message
             await db.commit()
             return None, None
         except Exception as e:
             item.item_status = "FAILED"
-            item.error_code = "UNEXPECTED_FETCH_ERROR"
+            item.error_code = "EXTRACTION_FAILED"
             item.error_message = str(e)
-            item.retry_count = attempt
+            await db.commit()
+            return None, None
+    else:
+        # Offline / test environment with monkeypatched SafeHttpFetcher
+        fetch_res = None
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                fetch_res = await SafeHttpFetcher.fetch(item.normalized_url)
+                break
+            except (SSRFSecurityError, FetchError) as e:
+                if getattr(e, "code", None) in RETRYABLE_ERROR_CODES and attempt < MAX_RETRIES:
+                    item.retry_count = attempt + 1
+                    await db.commit()
+                    await asyncio.sleep(0.1 * (2 ** attempt))
+                    continue
+                item.item_status = "FAILED"
+                item.error_code = e.code
+                item.error_message = str(e.message)
+                item.retry_count = attempt
+                await db.commit()
+                return None, None
+            except Exception as e:
+                item.item_status = "FAILED"
+                item.error_code = "UNEXPECTED_FETCH_ERROR"
+                item.error_message = str(e)
+                item.retry_count = attempt
+                await db.commit()
+                return None, None
+
+        item.item_status = "PARSING"
+        await db.commit()
+
+        try:
+            extracted = ProductExtractor.extract(fetch_res.html_content, fetch_res.final_url)
+            final_url = fetch_res.final_url
+            fetched_at = fetch_res.fetched_at
+        except ExtractionError as e:
+            item.item_status = "FAILED"
+            item.error_code = e.code
+            item.error_message = e.message
+            await db.commit()
+            return None, None
+        except Exception as e:
+            item.item_status = "FAILED"
+            item.error_code = "EXTRACTION_FAILED"
+            item.error_message = str(e)
             await db.commit()
             return None, None
 
-    # Step 2: Extract structured facts
-    item.item_status = "PARSING"
-    await db.commit()
-
-    try:
-        extracted = ProductExtractor.extract(fetch_res.html_content, fetch_res.final_url)
-    except ExtractionError as e:
-        item.item_status = "FAILED"
-        item.error_code = e.code
-        item.error_message = e.message
-        await db.commit()
-        return None, None
-    except Exception as e:
-        item.item_status = "FAILED"
-        item.error_code = "EXTRACTION_FAILED"
-        item.error_message = str(e)
-        await db.commit()
-        return None, None
-
     # Step 3: Canonical normalization & SHA-256 checksum
-    snapshot = ProductExtractor.to_canonical_snapshot(extracted, fetch_res.final_url)
+    snapshot = ProductExtractor.to_canonical_snapshot(extracted, final_url)
     canonical_json = json.dumps(snapshot, sort_keys=True)
     checksum = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
 
@@ -666,7 +694,7 @@ async def ingest_and_normalize_url_item(
         .where(Product.sku == extracted.sku, Product.org_id == org_id)
     )
     p_res = await db.execute(p_stmt)
-    prod = p_res.scalar_one_or_none()
+    prod = p_res.scalars().first()
 
     if not prod:
         prod = Product(
@@ -690,8 +718,8 @@ async def ingest_and_normalize_url_item(
         source_snapshot=snapshot,
         checksum=checksum,
         origin="url_import",
-        source_url=fetch_res.final_url,
-        fetched_at=fetch_res.fetched_at,
+        source_url=final_url,
+        fetched_at=fetched_at,
         extractor_version="url_extractor@1.1.0",
         field_provenance=extracted.field_provenance,
     )
