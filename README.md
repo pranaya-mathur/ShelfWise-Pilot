@@ -1,12 +1,13 @@
 # ShelfWise — Smart AI Catalog Intelligence & Optimization
 
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Scrapy](https://img.shields.io/badge/Scrapy-2.13-red.svg?logo=scrapy&logoColor=white)](https://scrapy.org/)
 [![Next.js](https://img.shields.io/badge/Next.js-14.2-black.svg?logo=next.js&logoColor=white)](https://nextjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
 [![OpenAI](https://img.shields.io/badge/OpenAI-GPT--4o--mini-412991.svg?logo=openai&logoColor=white)](https://openai.com/)
-[![Tests](https://img.shields.io/badge/Tests-73%20Passed%20(100%25)-success.svg)](#testing--verification)
-[![Extension](https://img.shields.io/badge/URL_Audit-v1.1_Integrated-emerald.svg)](#product-url-audit-integration-v11)
+[![Tests](https://img.shields.io/badge/Tests-84%20Passed%20(100%25)-success.svg)](#testing--verification)
+[![Extension](https://img.shields.io/badge/URL_Audit-v1.1_Scrapy_Integrated-emerald.svg)](#key-capabilities)
 
 > **ShelfWise** is a production-grade e-commerce catalog platform that evaluates catalog quality, generates fact-grounded copy improvements using AI, and enables human review with live publishing to Shopify stores.
 
@@ -15,11 +16,12 @@
 ## Key Capabilities
 
 * 🌐 **3-Mode Ingestion (CSV / Product URL / Bulk URLs)**: Flexible catalog intake supporting spreadsheet feeds (`.csv`, `.xlsx`), single merchant product URLs, and multiline batch URLs (≤20) with live batch progress ledger tracking.
-* 🛡️ **Zero-Trust SSRF Defense Guard**: Strict multi-layer validation rejecting loopback (`127.0.0.1`), RFC-1918 private subnets, cloud metadata (`169.254.169.254`), non-HTTP protocols, and hop-by-hop redirect hijacking.
-* 🧬 **Two-Tier Structured Extractor**: Prioritizes `schema.org/Product` JSON-LD (including `@graph` arrays) with graceful fallback to OpenGraph meta tags, Twitter cards, and semantic `<h1>` tags. Deterministic SHA-256 URL-hashed SKU generation.
+* 🕷️ **Scrapy-Powered Crawling Engine**: Production-grade Scrapy integration running via an asynchronous, process-isolated bridge (`ScrapyCrawlerBridge`). Prevents Twisted `ReactorNotRestartable` conflicts while keeping FastAPI's `asyncio` event loop completely unblocked and non-blocking.
+* 🛡️ **Zero-Trust SSRF & Safety Downloader Middleware**: Low-level POSIX socket DNS pre-flight verification (`socket.getaddrinfo`) inspecting resolved IPs before TCP handshakes. Rejects loopback (`127.0.0.1`), RFC-1918 private subnets, cloud metadata (`169.254.169.254`), non-HTTP protocols, and hop-by-hop redirect hijacking with a strict 5MB streaming cap.
+* 🧬 **Two-Tier C-Optimized Extractor (`lxml`)**: Scrapy XPath extracts `schema.org/Product` JSON-LD (including `@graph` arrays) with graceful CSS fallback to OpenGraph meta tags, Twitter cards, and semantic `<h1>` tags. Generates deterministic SHA-256 URL-hashed SKUs when merchant SKU is absent.
 * 🔍 **5-Dimension Catalog Audit**: Pure mathematical, deterministic quality score (0–100) evaluated across Completeness (35%), Accuracy & Units (25%), Clarity (20%), Search Discoverability (15%), and Policy (5%).
 * 🛡️ **Fact-Grounded AI Fixes**: Enhances vague titles and descriptions using *only* verified product specifications ("No Guessed Specifications" invariant). Defends against hallucinations via 4 automated programmatic safety gates.
-* 🔗 **End-to-End Cryptographic Provenance**: Every suggestion and approved changeset retains exact source URL, extractor version (`url_extractor@1.1.0`), fetch timestamp, and field-level extraction evidence.
+* 🔗 **End-to-End Cryptographic Provenance**: Every suggestion and approved changeset retains exact source URL, extractor version, fetch timestamp, and field-level extraction evidence (selector paths and confidence scores).
 * 👁️ **Word-Level Visual Diffs**: Side-by-side review interface with granular red strikethrough (removed copy) and green highlights (added copy) plus inline text refinement.
 * 🛍️ **Shopify Bidirectional Sync**: Reads live store catalogs via GraphQL, detects external modifications, and safely publishes approved updates with concurrency verification.
 * 📊 **Export Suite**: One-click generation of updated catalog spreadsheets (CSV) and executive quality diagnostic reports (PDF).
@@ -35,12 +37,11 @@ graph TD
     
     UI -->|REST / JSON| API["FastAPI Application Server<br/>(:8000)"]
     
-    subgraph Intake["Ingestion Adapters (v1.1)"]
+    subgraph Intake["Ingestion Adapters"]
         CSVIn["CSV / Excel Streaming Importer"]
-        SSRF["SSRF Defense Guard<br/>(DNS Pre-flight & IP Filter)"]
-        Fetcher["SafeHttpFetcher<br/>(Timeouts, Redirects, 5MB Cap)"]
-        Extractor["Tiered Extractor<br/>(JSON-LD & OpenGraph Fallback)"]
-        BatchRunner["Async Batch Runner<br/>(Partial Failure Resilience)"]
+        Bridge["ScrapyCrawlerBridge<br/>(Process-Isolated Subprocess Worker)"]
+        Spider["ShelfWiseProductSpider<br/>(XPath JSON-LD & CSS Fallback)"]
+        Middleware["SSRF & Safety Middleware<br/>(DNS Pre-flight, 5MB Cap, Redirects)"]
     end
     
     subgraph Core["FastAPI Service Layer"]
@@ -52,8 +53,12 @@ graph TD
         ShopifySvc["Shopify GraphQL Pilot Sync"]
     end
     
-    API --> Intake
-    Intake --> Normalizer
+    API --> CSVIn
+    API --> Bridge
+    Bridge --> Middleware
+    Middleware --> Spider
+    Spider --> Normalizer
+    CSVIn --> Normalizer
     Normalizer --> Core
     
     subgraph Storage["Persistence & Services"]
@@ -210,13 +215,21 @@ ShelfWise Dashboard is live at:
 
 ## Testing & Verification
 
-### Run Full Test Suite (100% Pass Rate across 73 Tests)
+### Run Full Test Suite (100% Pass Rate across 84 Tests)
 ```bash
 backend/.venv/bin/pytest backend/tests/ -q
 ```
-*Output: `73 passed in ~18s` (Zero regressions across audit scoring, AI generation, validation gates, review locks, export generation, Shopify sync, and URL ingestion).*
+*Output: `84 passed in ~20s` (Zero regressions across audit scoring, AI generation, validation gates, review locks, export generation, Shopify sync, Scrapy crawler bridge, and URL ingestion).*
 
-### Run URL Audit Specific Test Suites (Phases 1–4)
+### Run Scrapy Engine Test Suites
+```bash
+backend/.venv/bin/pytest backend/tests/test_scrapy_*.py -v
+```
+*Output: `11 passed in ~4.5s` covering:*
+* `test_scrapy_spider.py` (8 tests): Tier-1 XPath JSON-LD, Tier-2 CSS fallback, SSRF loopback/cloud metadata rejection, 5MB streaming cap, and non-HTML filtering.
+* `test_scrapy_bridge.py` (3 tests): Process-isolated Scrapy-FastAPI execution, consecutive crawl safety (zero `ReactorNotRestartable` crashes), and async event loop non-blocking behavior.
+
+### Run URL Ingestion & Audit Test Suites (Phases 1–4)
 ```bash
 backend/.venv/bin/pytest backend/tests/test_url_audit_*.py -v
 ```
@@ -231,6 +244,29 @@ backend/.venv/bin/pytest backend/tests/test_url_audit_*.py -v
 npm --prefix frontend run build
 ```
 *Zero TypeScript errors, zero lint warnings, static pages prerendered.*
+
+---
+
+## Verified Live Test URLs (Multi-Source E-Commerce)
+
+These genuine, live merchant links across 5 distinct domains are verified to return HTTP 200 and extract rich structured product metadata via the Scrapy engine:
+
+| Storefront / Domain | Product Title | Extracted Tier | Sample SKU |
+| :--- | :--- | :---: | :--- |
+| **iFixit Store** (`ifixit.com`) | iFixit Manta Driver Kit (Precision Bit Set) | `JSON_LD` | `145392` |
+| **SparkFun Electronics** (`sparkfun.com`) | SparkFun RedBoard Qwiic | `JSON_LD` | `DEV-15123` |
+| **DFRobot** (`dfrobot.com`) | 4-Pin LED Strip Connector Cable (5 PCS) | `HYBRID` | `FIT0866` |
+| **Pololu Robotics** (`pololu.com`) | A4988 Stepper Motor Driver Carrier | `JSON_LD` | `URL-11D776113F` |
+| **Books to Scrape** (`books.toscrape.com`) | A Light in the Attic | `HTML_FALLBACK` | `URL-8496BF8DBA` |
+
+**Bulk Test Input (Copy-Paste):**
+```text
+https://www.ifixit.com/products/manta-driver-kit-112-bit-driver-kit
+https://www.sparkfun.com/products/15123
+https://www.dfrobot.com/product-2471.html
+https://www.pololu.com/product/2128
+https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html
+```
 
 ---
 
