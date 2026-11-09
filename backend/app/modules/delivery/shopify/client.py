@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import re
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from app.core.config import settings
@@ -99,10 +98,35 @@ PILOT_SANDBOX_PRODUCTS = [
 ]
 
 
+def _parse_graphql_response(resp: httpx.Response) -> Dict[str, Any]:
+    """Fail loud on HTTP errors, throttling, and GraphQL top-level errors."""
+    if resp.status_code == 429:
+        raise RuntimeError("Shopify rate limited (HTTP 429). Retry after a short backoff.")
+    if resp.status_code >= 400:
+        raise RuntimeError(f"Shopify HTTP {resp.status_code}: {resp.text[:500]}")
+
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Shopify returned non-JSON response: {resp.text[:300]}") from exc
+
+    errors = data.get("errors") or []
+    if errors:
+        messages = []
+        for err in errors:
+            if isinstance(err, dict):
+                messages.append(str(err.get("message") or err))
+            else:
+                messages.append(str(err))
+        raise RuntimeError("Shopify GraphQL errors: " + "; ".join(messages))
+    return data
+
+
 class ShopifyClient:
     """
     Shopify GraphQL Admin API Client (Pinned Version: 2024-04).
-    Implements least-privilege operations, leaky bucket rate limiting, and sandbox mock mode.
+    Mock sandbox only when token is placeholder AND local mock mode is allowed.
+    Live tokens never silently fall back to fixtures.
     """
 
     def __init__(
@@ -116,16 +140,22 @@ class ShopifyClient:
         self.api_version = api_version
         self.graphql_endpoint = f"https://{self.shop_domain}/admin/api/{self.api_version}/graphql.json"
 
-        # Auto-detect mock sandbox mode if token is missing, pending, or domain is pilot/demo
-        self.is_mock_mode = (
-            not bool(self.access_token)
-            or self.access_token.startswith("mock_")
-            or self.access_token.startswith("pending_")
-            or "demo" in self.shop_domain
-            or "pilot" in self.shop_domain
+        token = self.access_token or ""
+        looks_like_placeholder = (
+            not bool(token)
+            or token.startswith("mock_")
+            or token.startswith("pending_")
         )
+        if looks_like_placeholder:
+            if not settings.allow_shopify_mock:
+                raise RuntimeError(
+                    "Shopify access token is missing or placeholder, and mock mode is disabled "
+                    f"(ENVIRONMENT={settings.ENVIRONMENT}). Connect a real Admin API token or OAuth app."
+                )
+            self.is_mock_mode = True
+        else:
+            self.is_mock_mode = False
 
-        # In-memory live product store for sandbox mock mode
         self._mock_product_db: Dict[str, Dict[str, Any]] = {
             p["id"]: dict(p) for p in PILOT_SANDBOX_PRODUCTS
         }
@@ -202,13 +232,11 @@ class ShopifyClient:
                     json={"query": query, "variables": {"first": first, "after": after}},
                     headers=headers,
                 )
-                data = resp.json()
-        except (httpx.ConnectError, httpx.RequestError) as net_err:
-            logger.warning(
-                f"Shopify live endpoint unreachable ({net_err}). Gracefully falling back to pilot sandbox mock mode."
-            )
-            items = list(self._mock_product_db.values())[:first]
-            return items, {"hasNextPage": False, "endCursor": "cursor_sandbox_end"}
+                data = _parse_graphql_response(resp)
+        except (httpx.ConnectError, httpx.RequestError, httpx.TimeoutException) as net_err:
+            raise RuntimeError(
+                f"Shopify GraphQL unreachable for live store '{self.shop_domain}': {net_err}"
+            ) from net_err
 
         products_data = data.get("data", {}).get("products", {})
         edges = products_data.get("edges", [])
@@ -269,11 +297,12 @@ class ShopifyClient:
                     json={"query": query, "variables": {"id": external_id}},
                     headers=headers,
                 )
-                data = resp.json()
+                data = _parse_graphql_response(resp)
             return data.get("data", {}).get("product")
-        except (httpx.ConnectError, httpx.RequestError) as net_err:
-            logger.warning(f"Shopify live endpoint unreachable ({net_err}). Using mock product.")
-            return self._mock_product_db.get(external_id)
+        except (httpx.ConnectError, httpx.RequestError, httpx.TimeoutException) as net_err:
+            raise RuntimeError(
+                f"Shopify GraphQL unreachable for live store '{self.shop_domain}': {net_err}"
+            ) from net_err
 
     async def update_product(
         self,
@@ -290,7 +319,6 @@ class ShopifyClient:
             if not target:
                 return {}, [{"field": ["id"], "message": f"Product '{external_id}' not found in Shopify"}]
 
-            # Apply only approved fields to sandbox product
             if "title" in patch:
                 target["title"] = patch["title"]
             if "description" in patch:
@@ -314,7 +342,6 @@ class ShopifyClient:
           }
         }
         """
-        # Construct input payload isolating approved fields
         product_input: Dict[str, Any] = {"id": external_id}
         if "title" in patch:
             product_input["title"] = patch["title"]
@@ -332,23 +359,16 @@ class ShopifyClient:
                     json={"query": mutation, "variables": {"input": product_input}},
                     headers=headers,
                 )
-                data = resp.json()
-            result = data.get("data", {}).get("productUpdate", {})
+                data = _parse_graphql_response(resp)
+            result = data.get("data", {}).get("productUpdate", {}) or {}
             product = result.get("product") or {}
             user_errors = result.get("userErrors") or []
             return product, user_errors
-        except (httpx.ConnectError, httpx.RequestError) as net_err:
-            logger.warning(f"Shopify live endpoint unreachable ({net_err}). Applying update to mock product.")
-            target = self._mock_product_db.get(external_id) or {"id": external_id}
-            if "title" in patch:
-                target["title"] = patch["title"]
-            if "description" in patch:
-                target["descriptionHtml"] = f"<p>{patch['description']}</p>"
-            self._mock_product_db[external_id] = target
-            return target, []
-        return product, user_errors
+        except (httpx.ConnectError, httpx.RequestError, httpx.TimeoutException) as net_err:
+            raise RuntimeError(
+                f"Shopify GraphQL unreachable for live store '{self.shop_domain}': {net_err}"
+            ) from net_err
 
     async def _simulate_rate_limit(self, cost_points: int):
-        """Simulates Shopify leaky bucket cost calculation."""
+        """Simulates Shopify leaky bucket cost calculation for mock mode."""
         await asyncio.sleep(0.005)
-

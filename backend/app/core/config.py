@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "AI Catalog Intelligence & Optimization"
     API_V1_STR: str = "/v1"
     DEBUG: bool = False
+    # Used for JWT (Phase 2) and Fernet token encryption — required outside local
+    SECRET_KEY: str = "change-this-to-a-very-secure-random-32-byte-secret-in-production"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
+    # Soft header tenancy (X-Org-Id create-on-spoof) only when local AND this is True.
+    # Staging/production always require JWT regardless of this flag.
+    AUTH_SOFT_TENANCY: bool = True
+    # Comma-separated browser origins allowed by CORS (Next.js UI, tunnels, etc.)
+    CORS_ORIGINS: str = "http://localhost:3000,http://127.0.0.1:3000"
 
     # 2. PostgreSQL Database Configuration
     POSTGRES_SERVER: str = "localhost"
@@ -59,13 +67,16 @@ class Settings(BaseSettings):
     S3_SIGNED_URL_EXPIRATION_SECONDS: int = 900  # 15 minutes as per blueprint
 
     # 4. Amazon SQS Queue Configuration
+    # Pilot runs audit / AI / publish synchronously in the API process.
+    # Only the catalog import worker consumes SQS today; other URLs are reserved for later scale-out.
     SQS_IMPORT_QUEUE_URL: str = "http://localhost:4566/000000000000/catalog-import-queue"
-    SQS_AUDIT_QUEUE_URL: str = "http://localhost:4566/000000000000/catalog-audit-queue"
-    SQS_AI_QUEUE_URL: str = "http://localhost:4566/000000000000/catalog-ai-queue"
-    SQS_PUBLISH_QUEUE_URL: str = "http://localhost:4566/000000000000/catalog-publish-queue"
     SQS_DLQ_URL: str = "http://localhost:4566/000000000000/catalog-dead-letter-queue"
     SQS_WAIT_TIME_SECONDS: int = 20  # Long polling
     SQS_MAX_MESSAGES: int = 10
+    # Reserved (unused in pilot — kept optional so existing .env files don't break)
+    SQS_AUDIT_QUEUE_URL: Optional[str] = None
+    SQS_AI_QUEUE_URL: Optional[str] = None
+    SQS_PUBLISH_QUEUE_URL: Optional[str] = None
 
     # 5. AI Model Provider Settings (Provider-neutral abstraction)
     AI_PROVIDER: Literal["openai", "gemini", "bedrock", "mock"] = "mock"
@@ -73,6 +84,9 @@ class Settings(BaseSettings):
     AI_MODEL_ID: str = "gpt-4o-mini"
     AI_MAX_TOKENS_PER_ITEM: int = 800
     AI_TEMPERATURE: float = 0.2  # Low temperature for strictly grounded facts
+    # When True (local only by default), missing keys / network failures may use MockLLMAdapter.
+    # Staging/production never allow silent mock AI unless this is explicitly True AND ENVIRONMENT=local.
+    AI_ALLOW_MOCK_FALLBACK: bool = True
 
     # 6. Guardrails, Quotas & Limits (Per blueprint Section 10 & 14)
     MAX_UPLOAD_SIZE_BYTES: int = 50 * 1024 * 1024  # 50 MB
@@ -84,6 +98,33 @@ class Settings(BaseSettings):
     SHOPIFY_CLIENT_ID: Optional[str] = None
     SHOPIFY_CLIENT_SECRET: Optional[str] = None
     SHOPIFY_SCOPES: str = "read_products,write_products"
+    # Mock Shopify GraphQL only when ENVIRONMENT=local and this flag is True.
+    SHOPIFY_ALLOW_MOCK: bool = True
+    SHOPIFY_OAUTH_REDIRECT_URI: str = "http://127.0.0.1:8000/v1/stores/shopify/callback"
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def allow_ai_mock_fallback(self) -> bool:
+        """Silent mock AI is only permitted in local development."""
+        return self.ENVIRONMENT == "local" and self.AI_ALLOW_MOCK_FALLBACK
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def allow_shopify_mock(self) -> bool:
+        """In-memory Shopify sandbox is only permitted in local development."""
+        return self.ENVIRONMENT == "local" and self.SHOPIFY_ALLOW_MOCK
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def allow_soft_tenancy(self) -> bool:
+        """Header-based tenant spoofing is local-only for demos/tests."""
+        return self.ENVIRONMENT == "local" and self.AUTH_SOFT_TENANCY
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def cors_allow_origins(self) -> list[str]:
+        origins = [o.strip() for o in (self.CORS_ORIGINS or "").split(",") if o.strip()]
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @model_validator(mode="before")
     @classmethod

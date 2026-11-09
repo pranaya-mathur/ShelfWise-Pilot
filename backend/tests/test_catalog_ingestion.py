@@ -9,7 +9,14 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 
 from app.core.database import Base, get_async_db
 from app.main import app
-from app.modules.catalog.parser import stream_csv_rows, detect_column_mappings
+from openpyxl import Workbook
+
+from app.modules.catalog.parser import (
+    stream_csv_rows,
+    stream_xlsx_rows,
+    stream_catalog_rows,
+    detect_column_mappings,
+)
 from app.modules.catalog.service import create_import_job, process_ingestion_stream
 from app.modules.catalog.models import Store, CatalogImport, Product, ProductVersion
 
@@ -72,6 +79,50 @@ def test_row_error_ledger_fault_tolerance():
     r3, err3 = rows[2]
     assert err3 is None
     assert r3.sku == "SKU-103"
+
+
+def test_streaming_xlsx_parser():
+    """Verify Excel (.xlsx) ingestion extracts the same canonical fields as CSV."""
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["sku", "title", "description", "category", "brand"])
+    ws.append(["XLSX-001", "Excel Widget", "From spreadsheet", "Electronics", "Acme"])
+    ws.append(["XLSX-002", "Excel Gadget", "Second row", "Tools", "ToolCo"])
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    rows = list(stream_xlsx_rows(buf))
+    assert len(rows) == 2
+    r1, err1 = rows[0]
+    assert err1 is None
+    assert r1.sku == "XLSX-001"
+    assert r1.title == "Excel Widget"
+    assert r1.brand == "Acme"
+
+    r2, err2 = rows[1]
+    assert err2 is None
+    assert r2.sku == "XLSX-002"
+
+
+def test_stream_catalog_rows_dispatches_xlsx_by_extension():
+    """Dispatcher should route .xlsx through the Excel parser."""
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Item_SKU", "Product_Name", "Department"])
+    ws.append(["DISP-1", "Dispatched Product", "Home"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+
+    rows = list(stream_catalog_rows(buf, "catalog.xlsx"))
+    assert len(rows) == 1
+    parsed, err = rows[0]
+    assert err is None
+    assert parsed.sku == "DISP-1"
+    assert parsed.title == "Dispatched Product"
+    assert parsed.category == "Home"
 
 
 @pytest.mark.asyncio

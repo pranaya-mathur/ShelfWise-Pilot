@@ -12,9 +12,7 @@ import {
   Check,
   XCircle,
   ExternalLink,
-  ArrowRight,
   PackageCheck,
-  Clock,
 } from "lucide-react";
 import {
   ShopifyStoreStatusResponse,
@@ -29,6 +27,15 @@ import {
   fetchChangesets,
 } from "@/lib/api";
 
+function openShopifyAuthorization(url: string) {
+  if (!url) return;
+  const opened = window.open(url, "_blank", "noopener,noreferrer");
+  if (!opened) {
+    // Popup blocked — fall back to same-tab navigation
+    window.location.assign(url);
+  }
+}
+
 interface ShopifyConnectCardProps {
   onSyncComplete?: () => void;
 }
@@ -36,6 +43,7 @@ interface ShopifyConnectCardProps {
 export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCardProps) {
   const [status, setStatus] = useState<ShopifyStoreStatusResponse | null>(null);
   const [shopDomainInput, setShopDomainInput] = useState<string>("demo-acme-pilot.myshopify.com");
+  const [adminTokenInput, setAdminTokenInput] = useState<string>("");
   const [connecting, setConnecting] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncResult, setSyncResult] = useState<ShopifySyncResponse | null>(null);
@@ -43,6 +51,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
   const [publishJobs, setPublishJobs] = useState<PublishJobResponse[]>([]);
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [lastConflictError, setLastConflictError] = useState<string | null>(null);
+  const [oauthHint, setOauthHint] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
@@ -72,9 +81,18 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
     if (!shopDomainInput.trim()) return;
     setConnecting(true);
     setLastConflictError(null);
+    setOauthHint(null);
     try {
-      await connectShopifyStore(shopDomainInput.trim());
+      const token = adminTokenInput.trim() || undefined;
+      const res = await connectShopifyStore(shopDomainInput.trim(), token);
       await loadData();
+      if (res.is_connected) {
+        setAdminTokenInput("");
+        setOauthHint(res.mock_mode ? "Connected in local sandbox (mock Shopify)." : "Store connected.");
+      } else if (res.authorization_url) {
+        setOauthHint("Opening Shopify to authorize ShelfWise. Complete consent, then return here and refresh.");
+        openShopifyAuthorization(res.authorization_url);
+      }
     } catch (err: any) {
       alert(`Store connection failed: ${err.message}`);
     } finally {
@@ -83,11 +101,16 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
   };
 
   const handleSync = async () => {
+    if (!status?.store_id) {
+      alert("Connect a Shopify store first, then sync.");
+      return;
+    }
     setSyncing(true);
     setSyncResult(null);
     setLastConflictError(null);
     try {
-      const res = await syncShopifyCatalog(status?.external_store_id, 50);
+      // Must pass ShelfWise store UUID — never the myshopify.com domain
+      const res = await syncShopifyCatalog(status.store_id, 50);
       setSyncResult(res);
       await loadData();
       if (onSyncComplete) onSyncComplete();
@@ -149,26 +172,42 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
         </div>
 
         {/* Store Domain Connection Form */}
-        <div className="flex items-center space-x-2 self-start lg:self-auto">
+        <div className="flex flex-col items-stretch sm:items-end gap-2 self-start lg:self-auto w-full sm:w-auto">
+          <div className="flex items-center space-x-2">
+            <input
+              type="text"
+              value={shopDomainInput}
+              onChange={(e) => setShopDomainInput(e.target.value)}
+              placeholder="store.myshopify.com"
+              className="text-xs text-slate-900 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-800 focus:outline-none focus:border-emerald-500 font-mono w-56 sm:w-64"
+            />
+            <button
+              onClick={handleConnect}
+              disabled={connecting}
+              className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-all flex items-center space-x-1.5"
+            >
+              {connecting ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Store className="w-3.5 h-3.5" />
+              )}
+              <span>{connecting ? "Connecting..." : "Connect"}</span>
+            </button>
+          </div>
           <input
-            type="text"
-            value={shopDomainInput}
-            onChange={(e) => setShopDomainInput(e.target.value)}
-            placeholder="store.myshopify.com"
-            className="text-xs text-slate-900 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-800 focus:outline-none focus:border-emerald-500 font-mono w-56 sm:w-64"
+            type="password"
+            value={adminTokenInput}
+            onChange={(e) => setAdminTokenInput(e.target.value)}
+            placeholder="Optional Admin API token (shpat_…)"
+            className="text-xs text-slate-900 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-800 focus:outline-none focus:border-emerald-500 font-mono w-full sm:w-[22rem]"
+            autoComplete="off"
           />
-          <button
-            onClick={handleConnect}
-            disabled={connecting}
-            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold shadow-sm transition-all flex items-center space-x-1.5"
-          >
-            {connecting ? (
-              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Store className="w-3.5 h-3.5" />
-            )}
-            <span>{connecting ? "Connecting..." : "Connect"}</span>
-          </button>
+          {oauthHint && (
+            <p className="text-[11px] text-emerald-700 dark:text-emerald-400 max-w-sm text-right flex items-start gap-1">
+              <ExternalLink className="w-3 h-3 mt-0.5 shrink-0" />
+              <span>{oauthHint}</span>
+            </p>
+          )}
         </div>
       </div>
 
@@ -251,16 +290,21 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
             <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
             <span className="font-semibold">{syncResult.message}</span>
           </div>
-          <div className="flex items-center space-x-3 text-[11px] font-medium self-end sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium self-end sm:self-auto">
             <span className="px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-300 font-mono">
-              +{syncResult.new_products} New
+              +{syncResult.new_products ?? 0} New
             </span>
             <span className="px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-500/20 text-blue-800 dark:text-blue-300 font-mono">
-              ~{syncResult.updated_products} Updated
+              ~{syncResult.updated_products ?? 0} Updated
             </span>
             <span className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono">
-              ={syncResult.skipped_unchanged} Unchanged
+              ={syncResult.skipped_unchanged ?? 0} Unchanged
             </span>
+            {(syncResult.skipped_quota ?? 0) > 0 && (
+              <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-mono">
+                !{syncResult.skipped_quota} Quota skipped
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -337,7 +381,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
                       </span>
                     </div>
 
-                    {cs.applied_patch?.title && (
+                    {typeof cs.applied_patch?.title === "string" && (
                       <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-lg">
                         Suggested Title: &ldquo;{cs.applied_patch.title}&rdquo;
                       </div>

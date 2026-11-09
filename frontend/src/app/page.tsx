@@ -238,6 +238,7 @@ export default function Home() {
         onMenuToggle={() => setMobileMenuOpen((prev) => !prev)}
         isMobileMenuOpen={mobileMenuOpen}
         activeTabLabel={tabInfo.title}
+        onAuthChange={loadAuditData}
       />
 
       {/* 2. Main Body: Sidebar + Main Workspace */}

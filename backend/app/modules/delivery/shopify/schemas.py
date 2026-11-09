@@ -76,6 +76,7 @@ class ShopifySyncResponse(BaseModel):
     new_products: Optional[int] = None
     updated_products: Optional[int] = None
     skipped_unchanged: Optional[int] = None
+    skipped_quota: Optional[int] = None
 
 
 class PublishJobCreateRequest(BaseModel):

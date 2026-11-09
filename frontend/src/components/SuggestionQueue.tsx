@@ -162,7 +162,7 @@ export default function SuggestionQueue({
   const getFieldsToApprove = (sugg: SuggestionItem): ("title" | "description")[] => {
     const userSel = selectedFields[sugg.id];
     if (!userSel) {
-      return sugg.proposed_patch?.proposals.map((p) => p.field) || ["title", "description"];
+      return sugg.proposed_patch?.proposals?.map((p) => p.field) || ["title", "description"];
     }
     const toApprove: ("title" | "description")[] = [];
     if (userSel.title) toApprove.push("title");
@@ -642,8 +642,8 @@ export default function SuggestionQueue({
                             <span className="text-[11px] text-slate-500 dark:text-slate-400">
                               Based on:{" "}
                               <span className="font-semibold text-slate-700 dark:text-slate-300">
-                                {prop.supported_by?.length > 0
-                                  ? prop.supported_by.join(", ")
+                                {(prop.supported_by?.length ?? 0) > 0
+                                  ? prop.supported_by!.join(", ")
                                   : "Verified Product Details"}
                               </span>
                             </span>

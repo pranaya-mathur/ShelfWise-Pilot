@@ -6,10 +6,10 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue.svg?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Tailwind CSS](https://img.shields.io/badge/Tailwind_CSS-3.4-38B2AC.svg?logo=tailwind-css&logoColor=white)](https://tailwindcss.com/)
 [![OpenAI](https://img.shields.io/badge/OpenAI-GPT--4o--mini-412991.svg?logo=openai&logoColor=white)](https://openai.com/)
-[![Tests](https://img.shields.io/badge/Tests-84%20Passed%20(100%25)-success.svg)](#testing--verification)
+[![Tests](https://img.shields.io/badge/Tests-103%20Passed%20(3%20Scrapy%20SSRF%20known)-yellow.svg)](#testing--verification)
 [![Extension](https://img.shields.io/badge/URL_Audit-v1.1_Scrapy_Integrated-emerald.svg)](#key-capabilities)
 
-> **ShelfWise** is a production-grade e-commerce catalog platform that evaluates catalog quality, generates fact-grounded copy improvements using AI, and enables human review with live publishing to Shopify stores.
+> **ShelfWise** is an engineering pilot for e-commerce catalog intelligence: evaluate catalog quality, generate fact-grounded copy improvements with AI, human-review changes, and publish to Shopify. Not merchant App Store–ready yet.
 
 ---
 
@@ -139,10 +139,39 @@ flowchart TD
 * **Python 3.10+** (or Python 3.9+)
 * **Node.js 18+** & **npm**
 * **PostgreSQL** (running locally on port 5433 or 5432)
+* **or Docker Desktop** (Compose path below — no local Postgres/Node required)
 
 ---
 
-### 1. Backend Setup
+### 0. Docker Compose (recommended for pilot laptop)
+
+One command brings up Postgres, LocalStack (S3/SQS), API, import worker, and the Next.js UI:
+
+```bash
+docker compose up --build
+```
+
+| Service | URL |
+| :--- | :--- |
+| Dashboard | [http://localhost:3000](http://localhost:3000) |
+| API docs | [http://localhost:8000/v1/docs](http://localhost:8000/v1/docs) |
+| Health | [http://localhost:8000/v1/health](http://localhost:8000/v1/health) |
+| LocalStack | [http://localhost:4566](http://localhost:4566) |
+| Postgres (host) | `localhost:5433` → container `5432` |
+
+If host ports collide: `WEB_PUBLISH_PORT=3100 API_PUBLISH_PORT=8001 docker compose up --build`.
+
+Defaults are **local demo** (mock AI/Shopify, soft tenancy). For a real Shopify pilot, put pilot flags in a root `.env` — see [`docs/runbooks/ENV_MATRIX.md`](docs/runbooks/ENV_MATRIX.md).
+
+```bash
+# stop / wipe DB volume
+docker compose down
+docker compose down -v
+```
+
+---
+
+### 1. Backend Setup (without Docker)
 
 ```bash
 # Navigate to backend directory
@@ -164,7 +193,7 @@ Interactive API Documentation is available at:
 
 ---
 
-### 2. Frontend Setup
+### 2. Frontend Setup (without Docker)
 
 In a new terminal window:
 
@@ -181,6 +210,48 @@ npm run dev
 
 ShelfWise Dashboard is live at:  
 👉 **[http://localhost:3000](http://localhost:3000)**
+
+The UI talks to the API via Next.js rewrites (`/api/v1/*` → `http://127.0.0.1:8000/v1/*`). Keep the FastAPI server running on port **8000** while using the dashboard. The shared client lives at `frontend/src/lib/api.ts`.
+
+### Honest local vs pilot modes
+
+| Mode | Env | Behavior |
+| :--- | :--- | :--- |
+| **Local demo** | `ENVIRONMENT=local`, `AI_ALLOW_MOCK_FALLBACK=true`, `SHOPIFY_ALLOW_MOCK=true`, `AUTH_SOFT_TENANCY=true` | Mock AI/Shopify + optional soft header tenancy |
+| **Real Shopify pilot** | `ENVIRONMENT=staging` (or production), mocks `false`, soft tenancy off | JWT required; missing AI/Shopify credentials **fail loud** |
+
+### Auth (Simple JWT)
+
+```bash
+# Register (creates user + org, returns access_token)
+POST /v1/auth/register  { "email", "password", "org_name?" }
+
+# Login
+POST /v1/auth/login     { "email", "password" }
+
+# Current user
+GET  /v1/auth/me        Authorization: Bearer <token>
+```
+
+Dashboard header has **Login / Register**. Tokens are stored in `localStorage` and sent as `Authorization: Bearer …`.  
+`X-Org-Id` no longer creates tenants when a JWT is present — membership is required.
+
+Catalog uploads support **`.csv` and `.xlsx`**. Audit / AI / publish run **synchronously** in the API for the pilot (SQS is used for import worker + DLQ only).
+
+### Shopify OAuth (real pilot)
+
+1. Configure `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`, `SHOPIFY_OAUTH_REDIRECT_URI`
+2. Set `SHOPIFY_ALLOW_MOCK=false` (and usually `ENVIRONMENT=staging`)
+3. `POST /v1/stores/shopify/connect` with `{ "shop_domain": "your-store.myshopify.com" }`
+4. Open returned `authorization_url` (includes signed `state`)
+5. Callback `/v1/stores/shopify/callback` verifies **HMAC + state**, then stores the Admin API token encrypted
+
+Direct Admin API tokens are still supported via `access_token` on connect (useful for custom apps / private installs).
+
+### Quotas & schema
+
+- **`monthly_sku_quota`** (org.quotas): caps *new* products created in the current UTC month. CSV/XLSX rows, URL imports, and Shopify sync skip new SKUs when exhausted (existing SKU updates still allowed). Exposed on `GET /v1/workspace` as `sku_quota_used` / `sku_quota_limit`.
+- **Migrations:** `cd backend && alembic upgrade head` (revisions `0001` → `0002` → `0003`). Local `uvicorn` still runs `create_all` as a bootstrap safety net.
 
 ---
 
@@ -215,11 +286,11 @@ ShelfWise Dashboard is live at:
 
 ## Testing & Verification
 
-### Run Full Test Suite (100% Pass Rate across 84 Tests)
+### Run Full Test Suite
 ```bash
 backend/.venv/bin/pytest backend/tests/ -q
 ```
-*Output: `84 passed in ~20s` (Zero regressions across audit scoring, AI generation, validation gates, review locks, export generation, Shopify sync, Scrapy crawler bridge, and URL ingestion).*
+*Current baseline: **103 passed**, **3 failed** in `test_scrapy_bridge.py` (SSRF error-code mismatch: `UNRESOLVED_FETCH_ERROR` vs expected `SSRF_BLOCKED`). Covering audit scoring, AI generation, validation gates, review, export, Shopify OAuth/sync, JWT, quotas, and URL ingestion.*
 
 ### Run Scrapy Engine Test Suites
 ```bash

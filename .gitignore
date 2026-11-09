@@ -10,8 +10,9 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+# Ignore Python packaging lib/ at repo root only — do NOT ignore frontend/src/lib
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -52,3 +53,5 @@ frontend/node_modules/
 frontend/.next/
 frontend/out/
 
+
+*.tsbuildinfo

@@ -1,17 +1,33 @@
 # Pilot Launch Readiness Checklist (25-Point Operational Matrix)
 
-**Target Milestone:** Enterprise Merchant & Agency Connected Pilot  
-**Sign-off Authority:** Platform Architect & Lead SRE  
-**Standard:** Strictly Production Grade (Zero Auth/Deployment Overhead)
+**Target Milestone:** Real Shopify Connected Pilot  
+**Status:** Engineering pilot — items below reflect current code, not marketing claims.
 
 ---
 
+## Ops bootstrap (Docker)
+
+- [x] `docker-compose.yml` ships Postgres + LocalStack + API + import worker + web
+- [x] Env matrix documented in `docs/runbooks/ENV_MATRIX.md`
+- [ ] `docker compose up --build` healthy on the pilot laptop
+- [ ] Root `.env` filled for staging pilot (not local demo defaults)
+
+## Shopify OAuth pilot (required for live store)
+
+- [ ] Create a Shopify custom app (Admin API) with `read_products,write_products`
+- [ ] Set `SHOPIFY_CLIENT_ID`, `SHOPIFY_CLIENT_SECRET`
+- [ ] Set `SHOPIFY_OAUTH_REDIRECT_URI` to a publicly reachable callback (or localhost for partners tunnel)
+- [ ] Set `ENVIRONMENT=staging`, `SHOPIFY_ALLOW_MOCK=false`, `AUTH_SOFT_TENANCY=false`
+- [ ] Set strong `SECRET_KEY` (JWT + Fernet)
+- [ ] Register/login in ShelfWise UI → Connect shop domain → complete OAuth consent
+- [ ] Confirm callback verifies **HMAC + state**, then Sync → Review → Publish
+
 ## 1. Multi-Tenant Data Isolation & Security (Points 1–5)
-- [x] **01.** Tenant Context Enforced: Every API query filters by active workspace `org_id`.
-- [x] **02.** Zero Existence Leakage: Foreign resource lookups strictly return `404 Not Found` (never 401 or 403).
-- [x] **03.** Token Encryption: All store credentials stored encrypted via Fernet (AES-128-CBC + HMAC-SHA256).
+- [x] **01.** Tenant Context Enforced: API queries filter by active workspace `org_id` (JWT membership or local soft tenancy).
+- [x] **02.** Cross-tenant resource lookups return `404` (soft mode) / membership spoof returns `403` (JWT).
+- [x] **03.** Token Encryption: Store credentials encrypted via Fernet when secrets configured.
 - [x] **04.** Immutable Snapshot Integrity: Product versions pinned with canonical SHA-256 fingerprints.
-- [x] **05.** Automated Cross-Tenant Penetration Suite: Verified passing with 100% boundary isolation.
+- [x] **05.** Cross-tenant suite covered; JWT org isolation covered in `test_jwt_auth.py`.
 
 ## 2. Ingestion & Deterministic Diagnostic Engine (Points 6–10)
 - [x] **06.** Streaming File Parsing: Bounded memory allocation handling large CSV/XLSX files.

@@ -6,7 +6,6 @@ pydantic-settings>=2.2.0,<2.8.0
 python-multipart>=0.0.9
 email-validator>=2.1.0
 
-
 # Database & Migrations (PostgreSQL & SQLite async testing)
 sqlalchemy>=2.0.28,<2.1.0
 alembic>=1.13.1,<1.15.0
@@ -15,14 +14,24 @@ asyncpg>=0.29.0,<0.31.0
 aiosqlite>=0.20.0,<0.21.0
 greenlet>=3.0.0
 
-
-
 # Cloud Storage & Queue (AWS S3 & Amazon SQS)
 boto3>=1.34.0,<1.36.0
 botocore>=1.34.0,<1.36.0
 
 # HTTP Client (for Shopify GraphQL, and LLM requests)
 httpx>=0.27.0,<0.29.0
+
+# Security / token encryption (Shopify credentials at rest) + JWT auth
+cryptography>=42.0.0,<45.0.0
+PyJWT>=2.8.0,<3.0.0
+bcrypt>=4.1.0,<5.0.0
+
+# Excel catalog ingestion (.xlsx)
+openpyxl>=3.1.0,<3.2.0
+
+# Optional LLM SDKs (adapters also support httpx fallback for OpenAI)
+openai>=1.30.0,<2.0.0
+# google-generativeai>=0.7.0  # uncomment when using AI_PROVIDER=gemini
 
 # Testing & Verification
 pytest>=8.0.0,<8.4.0

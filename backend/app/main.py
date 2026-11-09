@@ -15,6 +15,7 @@ import app.modules.delivery.models    # noqa: F401
 import app.modules.delivery.shopify.models  # noqa: F401
 
 from app.modules.identity.router import router as workspace_router
+from app.modules.identity.auth_router import router as auth_router
 from app.modules.audit.router import router as audit_router
 from app.modules.catalog.router import catalog_router, products_router
 from app.modules.generation.router import router as generation_router
@@ -27,9 +28,16 @@ from app.modules.observability.router import router as observability_router
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """
-    Application lifespan context manager:
-    Idempotently creates all relational database tables across all Blueprint phases.
+    Application lifespan:
+    - Local/tests: idempotent create_all for fast bootstrap.
+    - Staging/production: prefer `alembic upgrade head` for schema changes;
+      create_all remains a safety net for missing tables only (no alters).
     """
+    if settings.ENVIRONMENT != "local" and "change-this" in (settings.SECRET_KEY or ""):
+        raise RuntimeError(
+            "SECRET_KEY is still the placeholder value. "
+            "Set a strong random SECRET_KEY before running staging/production."
+        )
     Base.metadata.create_all(bind=sync_engine)
     yield
 
@@ -46,10 +54,10 @@ app = FastAPI(
 # Step 8.2: OpenTelemetry Tracing & Correlation Middleware
 app.add_middleware(TelemetryMiddleware)
 
-# CORS Middleware for Frontend Dashboard
+# CORS Middleware for Frontend Dashboard (override via CORS_ORIGINS)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=settings.cors_allow_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -58,6 +66,7 @@ app.add_middleware(
 from app.modules.observability.metrics import metrics_registry
 
 # Mount Routers
+app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(workspace_router, prefix=settings.API_V1_STR)
 app.include_router(audit_router, prefix=settings.API_V1_STR)
 app.include_router(catalog_router, prefix=settings.API_V1_STR)

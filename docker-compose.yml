@@ -1,0 +1,124 @@
+# ShelfWise local / pilot stack
+# Usage:
+#   docker compose up --build
+#   open http://localhost:3000  (UI)  and  http://localhost:8000/v1/docs  (API)
+#
+# Services: postgres, localstack (S3/SQS), api, worker, web
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-catalog_db}
+    ports:
+      # Default 5433 so host Postgres on 5432 does not collide; containers still use 5432 internally
+      - "${POSTGRES_PUBLISH_PORT:-5433}:5432"
+    volumes:
+      - shelfwise_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-catalog_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  localstack:
+    image: localstack/localstack:3.8
+    environment:
+      SERVICES: s3,sqs
+      DEBUG: "0"
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-catalog-intelligence-storage}
+    ports:
+      - "${LOCALSTACK_PUBLISH_PORT:-4566}:4566"
+    volumes:
+      - "./docker/localstack/init-aws.sh:/etc/localstack/init/ready.d/init-aws.sh"
+      - shelfwise_localstack:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:4566/_localstack/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment: &backend_env
+      ENVIRONMENT: ${ENVIRONMENT:-local}
+      PROJECT_NAME: "AI Catalog Intelligence & Optimization"
+      DEBUG: ${DEBUG:-true}
+      SECRET_KEY: ${SECRET_KEY:-change-this-to-a-very-secure-random-32-byte-secret-in-production}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      AUTH_SOFT_TENANCY: ${AUTH_SOFT_TENANCY:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
+      POSTGRES_SERVER: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-catalog_db}
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-test}
+      AWS_ENDPOINT_URL: http://localstack:4566
+      S3_BUCKET_NAME: ${S3_BUCKET_NAME:-catalog-intelligence-storage}
+      SQS_IMPORT_QUEUE_URL: http://localstack:4566/000000000000/catalog-import-queue
+      SQS_DLQ_URL: http://localstack:4566/000000000000/catalog-dead-letter-queue
+      AI_PROVIDER: ${AI_PROVIDER:-mock}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL_ID: ${AI_MODEL_ID:-gpt-4o-mini}
+      AI_ALLOW_MOCK_FALLBACK: ${AI_ALLOW_MOCK_FALLBACK:-true}
+      SHOPIFY_ALLOW_MOCK: ${SHOPIFY_ALLOW_MOCK:-true}
+      SHOPIFY_API_VERSION: ${SHOPIFY_API_VERSION:-2024-04}
+      SHOPIFY_CLIENT_ID: ${SHOPIFY_CLIENT_ID:-}
+      SHOPIFY_CLIENT_SECRET: ${SHOPIFY_CLIENT_SECRET:-}
+      SHOPIFY_OAUTH_REDIRECT_URI: ${SHOPIFY_OAUTH_REDIRECT_URI:-http://127.0.0.1:8000/v1/stores/shopify/callback}
+      SHOPIFY_SCOPES: ${SHOPIFY_SCOPES:-read_products,write_products}
+      DEFAULT_TENANT_MONTHLY_SKU_QUOTA: ${DEFAULT_TENANT_MONTHLY_SKU_QUOTA:-10000}
+      RUN_MIGRATIONS: "true"
+    ports:
+      - "${API_PUBLISH_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:8000/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    environment:
+      <<: *backend_env
+      RUN_MIGRATIONS: "false"
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      localstack:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    environment:
+      BACKEND_URL: http://api:8000
+      NODE_ENV: production
+    ports:
+      - "${WEB_PUBLISH_PORT:-3000}:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  shelfwise_pgdata:
+  shelfwise_localstack:

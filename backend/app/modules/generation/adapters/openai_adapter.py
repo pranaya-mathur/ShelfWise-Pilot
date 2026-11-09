@@ -86,34 +86,47 @@ class OpenAIAdapter(LLMAdapter):
                         headers=headers,
                         json=body,
                     )
-                    if res.status_code != 200:
-                        err_msg = res.text
-                        try:
-                            err_json = res.json()
-                            err_msg = err_json.get("error", {}).get("message", err_msg)
-                        except Exception:
-                            pass
-                        raise RuntimeError(f"OpenAI API Error ({res.status_code}): {err_msg}")
+            except (httpx.ConnectError, httpx.RequestError, httpx.TimeoutException) as net_err:
+                from app.core.config import settings
 
-                    data = res.json()
-                    raw_content = data["choices"][0]["message"]["content"] or "{}"
-                    usage_data = data.get("usage", {})
-                    prompt_tokens = usage_data.get("prompt_tokens", 0)
-                    completion_tokens = usage_data.get("completion_tokens", 0)
-                    total_tokens = usage_data.get("total_tokens", prompt_tokens + completion_tokens)
-            except Exception as net_err:
-                logger.warning(
-                    f"OpenAI live network unreachable or key issue ({net_err}). Gracefully falling back to deterministic MockLLMAdapter."
-                )
-                from app.modules.generation.adapters.mock_adapter import MockLLMAdapter
-                fallback = MockLLMAdapter(model_id=f"fallback-{self.model_id}")
-                return await fallback.generate_structured(
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    response_schema=response_schema,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                )
+                # Network-only mock fallback — never hide HTTP 4xx/5xx / bad-key errors as "AI success"
+                if settings.allow_ai_mock_fallback:
+                    logger.warning(
+                        "OpenAI unreachable (%s). Falling back to MockLLMAdapter "
+                        "(local mock fallback enabled).",
+                        net_err,
+                    )
+                    from app.modules.generation.adapters.mock_adapter import MockLLMAdapter
+
+                    fallback = MockLLMAdapter(model_id=f"fallback-{self.model_id}")
+                    return await fallback.generate_structured(
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        response_schema=response_schema,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                    )
+
+                raise RuntimeError(
+                    f"OpenAI request failed and mock fallback is disabled "
+                    f"(ENVIRONMENT={settings.ENVIRONMENT}): {net_err}"
+                ) from net_err
+
+            if res.status_code != 200:
+                err_msg = res.text
+                try:
+                    err_json = res.json()
+                    err_msg = err_json.get("error", {}).get("message", err_msg)
+                except Exception:
+                    pass
+                raise RuntimeError(f"OpenAI API Error ({res.status_code}): {err_msg}")
+
+            data = res.json()
+            raw_content = data["choices"][0]["message"]["content"] or "{}"
+            usage_data = data.get("usage", {})
+            prompt_tokens = usage_data.get("prompt_tokens", 0)
+            completion_tokens = usage_data.get("completion_tokens", 0)
+            total_tokens = usage_data.get("total_tokens", prompt_tokens + completion_tokens)
 
         duration = time.perf_counter() - start_time
         try:

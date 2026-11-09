@@ -14,7 +14,8 @@ from app.core.config import settings
 from app.core.storage import storage_service
 from app.core.queue import queue_service
 from app.modules.catalog.models import Store, CatalogImport, Product, ProductVersion
-from app.modules.catalog.parser import stream_csv_rows, RowError, ParsedRow
+from app.modules.catalog.parser import stream_catalog_rows, RowError, ParsedRow
+from app.modules.identity.quotas import remaining_sku_slots
 
 logger = logging.getLogger("catalog_service")
 
@@ -151,9 +152,15 @@ async def process_ingestion_stream(
     error_count = 0
 
     chunk_size = getattr(settings, "INGESTION_CHUNK_SIZE", 500)
+    quota_slots = await remaining_sku_slots(db, catalog_import.org_id)
 
-    for parsed_row, row_error in stream_csv_rows(
+    # Prefer object_key extension (raw.csv / raw.xlsx); fall back to CSV
+    object_key = catalog_import.object_key or "raw.csv"
+    filename_hint = object_key.rsplit("/", 1)[-1]
+
+    for parsed_row, row_error in stream_catalog_rows(
         file_stream=file_stream,
+        filename_or_ext=filename_hint,
         field_mapping=catalog_import.field_mapping or {},
     ):
         if row_error:
@@ -169,32 +176,39 @@ async def process_ingestion_stream(
                 }
             )
         elif parsed_row:
-            valid_count += 1
             processed_count += 1
             chunk_buffer.append(parsed_row)
 
             if len(chunk_buffer) >= chunk_size:
-                await _persist_chunk_snapshots(
+                persisted, quota_errors, quota_slots = await _persist_chunk_snapshots(
                     db=db,
                     catalog_import=catalog_import,
                     chunk=chunk_buffer,
+                    remaining_slots=quota_slots,
                 )
+                valid_count += persisted
+                error_count += len(quota_errors)
+                error_buffer.extend(quota_errors)
                 chunk_buffer = []
 
     # Persist any trailing rows
     if chunk_buffer:
-        await _persist_chunk_snapshots(
+        persisted, quota_errors, quota_slots = await _persist_chunk_snapshots(
             db=db,
             catalog_import=catalog_import,
             chunk=chunk_buffer,
+            remaining_slots=quota_slots,
         )
+        valid_count += persisted
+        error_count += len(quota_errors)
+        error_buffer.extend(quota_errors)
 
     # Update final catalog import record
     catalog_import.status = "READY"
-    catalog_import.processed_rows = processed_count
-    catalog_import.valid_rows = valid_count
-    catalog_import.error_rows = error_count
-    catalog_import.row_error_ledger = error_buffer
+    catalog_import.total_rows = processed_count
+    catalog_import.processed_rows = valid_count
+    catalog_import.failed_rows = error_count
+    catalog_import.error_summary = error_buffer[:200]  # bound ledger size
     await db.commit()
     await db.refresh(catalog_import)
 
@@ -205,12 +219,17 @@ async def _persist_chunk_snapshots(
     db: AsyncSession,
     catalog_import: CatalogImport,
     chunk: List[ParsedRow],
-) -> None:
+    remaining_slots: int,
+) -> Tuple[int, List[Dict[str, Any]], int]:
     """
     Step 2.4: Calculates SHA-256 canonical hash per product snapshot.
     Upserts Product and appends immutable ProductVersion records.
+    New SKUs consume monthly_sku_quota; updates to existing SKUs do not.
+    Returns (persisted_ok_count, quota_or_skip_errors, remaining_slots).
     """
     skus = [r.sku for r in chunk]
+    quota_errors: List[Dict[str, Any]] = []
+    persisted = 0
 
     # Pre-fetch existing products for this org & store
     stmt = (
@@ -234,6 +253,7 @@ async def _persist_chunk_snapshots(
         if existing_prod:
             latest_version = existing_prod.versions[0] if existing_prod.versions else None
             if latest_version and latest_version.checksum == snapshot_checksum:
+                persisted += 1
                 continue
 
             new_seq = (latest_version.version_seq + 1) if latest_version else 1
@@ -249,7 +269,23 @@ async def _persist_chunk_snapshots(
             await db.flush()
             existing_prod.current_version_id = new_version.id
             existing_prod.category = row.category
+            persisted += 1
         else:
+            if remaining_slots <= 0:
+                quota_errors.append(
+                    {
+                        "row_index": row.row_index,
+                        "field": "sku",
+                        "error_type": "SKU_QUOTA_EXCEEDED",
+                        "message": (
+                            f"Monthly SKU quota exhausted; skipped new SKU '{row.sku}'. "
+                            "Updates to existing products are still allowed."
+                        ),
+                        "raw_data": {"sku": row.sku, "title": row.title},
+                    }
+                )
+                continue
+
             new_prod = Product(
                 id=uuid.uuid4(),
                 org_id=catalog_import.org_id,
@@ -273,8 +309,11 @@ async def _persist_chunk_snapshots(
 
             new_prod.current_version_id = new_version.id
             existing_products_map[row.sku] = new_prod
+            remaining_slots -= 1
+            persisted += 1
 
     await db.flush()
+    return persisted, quota_errors, remaining_slots
 
 
 async def seed_catalog_fixtures_for_org(db: AsyncSession, org_id: uuid.UUID) -> List[str]:
@@ -697,6 +736,16 @@ async def ingest_and_normalize_url_item(
     prod = p_res.scalars().first()
 
     if not prod:
+        slots = await remaining_sku_slots(db, org_id)
+        if slots <= 0:
+            item.item_status = "FAILED"
+            item.error_code = "SKU_QUOTA_EXCEEDED"
+            item.error_message = (
+                f"Monthly SKU quota exhausted; cannot create new SKU '{extracted.sku}'."
+            )
+            await db.commit()
+            return None, None
+
         prod = Product(
             id=uuid.uuid4(),
             org_id=org_id,

@@ -1,0 +1,724 @@
+/**
+ * ShelfWise frontend API client.
+ * Proxies through Next.js rewrites: /api/v1/* → http://127.0.0.1:8000/v1/*
+ */
+
+const API_BASE = "/api/v1";
+const TOKEN_KEY = "shelfwise_access_token";
+const AUTH_META_KEY = "shelfwise_auth_meta";
+
+export function getAccessToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setAccessToken(token: string | null, meta?: AuthSession | null): void {
+  if (typeof window === "undefined") return;
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+
+  if (meta) localStorage.setItem(AUTH_META_KEY, JSON.stringify(meta));
+  else localStorage.removeItem(AUTH_META_KEY);
+}
+
+export function getAuthMeta(): AuthSession | null {
+  if (typeof window === "undefined") return null;
+  const raw = localStorage.getItem(AUTH_META_KEY);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as AuthSession;
+  } catch {
+    return null;
+  }
+}
+
+export function clearAuth(): void {
+  setAccessToken(null, null);
+}
+
+async function request<T>(
+  path: string,
+  options: RequestInit = {}
+): Promise<T> {
+  const headers = new Headers(options.headers || {});
+  if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const token = getAccessToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...options,
+    headers,
+  });
+
+  if (!res.ok) {
+    if (res.status === 401 && token) {
+      clearAuth();
+    }
+    let detail = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (Array.isArray(body?.detail)) {
+        detail = body.detail
+          .map((d: { msg?: string }) => d.msg || JSON.stringify(d))
+          .join("; ");
+      } else if (body?.message) detail = body.message;
+    } catch {
+      // ignore parse errors
+    }
+    throw new Error(detail);
+  }
+
+  if (res.status === 204) return undefined as T;
+  return (await res.json()) as T;
+}
+
+// ---------------------------------------------------------------------------
+// Shared / Workspace
+// ---------------------------------------------------------------------------
+
+export interface HealthResponse {
+  status: string;
+  environment?: string;
+  project?: string;
+  version?: string;
+}
+
+export interface WorkspaceInfo {
+  org_id: string;
+  org_name: string;
+  status: string;
+  plan: string;
+  quotas: Record<string, unknown>;
+  user_email?: string | null;
+  user_role?: string | null;
+  auth_mode?: string;
+  sku_quota_used?: number | null;
+  sku_quota_limit?: number | null;
+}
+
+export interface AuthSession {
+  access_token: string;
+  email: string;
+  org_id: string;
+  org_name: string;
+  user_id: string;
+  role: string;
+}
+
+export interface TokenResponse {
+  access_token: string;
+  token_type: string;
+  expires_in_minutes: number;
+  org_id: string;
+  org_name: string;
+  user_id: string;
+  email: string;
+  role: string;
+}
+
+export async function registerAccount(payload: {
+  email: string;
+  password: string;
+  full_name?: string;
+  org_name?: string;
+}): Promise<TokenResponse> {
+  const data = await request<TokenResponse>("/auth/register", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  setAccessToken(data.access_token, {
+    access_token: data.access_token,
+    email: data.email,
+    org_id: data.org_id,
+    org_name: data.org_name,
+    user_id: data.user_id,
+    role: data.role,
+  });
+  return data;
+}
+
+export async function loginAccount(payload: {
+  email: string;
+  password: string;
+}): Promise<TokenResponse> {
+  const data = await request<TokenResponse>("/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  setAccessToken(data.access_token, {
+    access_token: data.access_token,
+    email: data.email,
+    org_id: data.org_id,
+    org_name: data.org_name,
+    user_id: data.user_id,
+    role: data.role,
+  });
+  return data;
+}
+
+export async function fetchMe(): Promise<{
+  user_id: string;
+  email: string;
+  full_name?: string | null;
+  active_org_id: string;
+  active_org_name: string;
+  role: string;
+}> {
+  return request("/auth/me");
+}
+
+export async function fetchHealth(): Promise<HealthResponse> {
+  return request<HealthResponse>("/health");
+}
+
+export async function fetchWorkspace(): Promise<WorkspaceInfo> {
+  return request<WorkspaceInfo>("/workspace");
+}
+
+// ---------------------------------------------------------------------------
+// Audit
+// ---------------------------------------------------------------------------
+
+export interface AuditRun {
+  id: string;
+  org_id: string;
+  rule_set_version: string;
+  status: string;
+  summary_scores: {
+    items_evaluated?: number;
+    overall_score?: number;
+    missing_specifications?: number;
+    descriptions_to_review?: number;
+    dimension_scores?: Record<string, number>;
+    [key: string]: unknown;
+  };
+  created_at: string;
+}
+
+export interface IssueItem {
+  id?: string;
+  audit_result_id?: string;
+  rule_id?: string;
+  field_path: string;
+  severity: string;
+  evidence?: string;
+  message: string;
+  created_at?: string;
+}
+
+export interface AuditResultItem {
+  id: string;
+  audit_run_id: string;
+  product_version_id: string;
+  score: number;
+  dimension_scores: Record<string, unknown>;
+  created_at: string;
+  issues?: IssueItem[];
+}
+
+export async function fetchLatestAudit(): Promise<AuditRun | null> {
+  return request<AuditRun | null>("/audits/latest");
+}
+
+export async function triggerAudit(): Promise<AuditRun> {
+  return request<AuditRun>("/audits", {
+    method: "POST",
+    body: JSON.stringify({ rule_set_version: "v1.0.0" }),
+  });
+}
+
+export async function fetchAuditResults(
+  auditId: string
+): Promise<AuditResultItem[]> {
+  return request<AuditResultItem[]>(`/audits/${auditId}/results`);
+}
+
+// ---------------------------------------------------------------------------
+// Catalog / Import
+// ---------------------------------------------------------------------------
+
+export interface CatalogUploadResult {
+  id: string;
+  org_id: string;
+  status: string;
+  total_rows: number;
+  processed_rows: number;
+  failed_rows: number;
+  checksum?: string | null;
+  import_version: number;
+  error_summary: Array<Record<string, unknown>>;
+  created_at: string;
+}
+
+export interface URLImportItemStatus {
+  id: string;
+  source_url: string;
+  item_status: string;
+  product_id?: string | null;
+  product_version_id?: string | null;
+  audit_id?: string | null;
+  /** Backend field */
+  extracted_title?: string | null;
+  /** UI-friendly aliases */
+  product_title?: string | null;
+  sku?: string | null;
+  extractor_tier?: string | null;
+  error_code?: string | null;
+  error_message?: string | null;
+  warnings?: string[];
+  created_at?: string;
+  updated_at?: string | null;
+}
+
+export interface URLImportJobStatus {
+  import_id: string;
+  status: string;
+  source?: string;
+  /** UI alias for source */
+  source_type?: string;
+  source_label?: string | null;
+  /** Backend fields */
+  total_count?: number;
+  succeeded_count?: number;
+  failed_count?: number;
+  /** UI aliases used by ImportModal */
+  total_items: number;
+  processed_items: number;
+  failed_items: number;
+  items: URLImportItemStatus[];
+  created_at?: string;
+  updated_at?: string | null;
+}
+
+export interface URLImportJobCreateResponse {
+  url_import_id: string;
+  status: string;
+  total_urls: number;
+  status_url: string;
+  created_at: string;
+}
+
+function normalizeUrlImportStatus(raw: Record<string, unknown>): URLImportJobStatus {
+  const items = ((raw.items as Array<Record<string, unknown>>) || []).map(
+    (item) => ({
+      ...item,
+      product_title:
+        (item.product_title as string) ||
+        (item.extracted_title as string) ||
+        null,
+      sku: (item.sku as string) || null,
+      extractor_tier: (item.extractor_tier as string) || null,
+    })
+  ) as URLImportItemStatus[];
+
+  const total =
+    (raw.total_items as number) ??
+    (raw.total_count as number) ??
+    items.length;
+  const succeeded =
+    (raw.processed_items as number) ??
+    (raw.succeeded_count as number) ??
+    0;
+  const failed =
+    (raw.failed_items as number) ?? (raw.failed_count as number) ?? 0;
+
+  return {
+    import_id: String(raw.import_id),
+    status: String(raw.status),
+    source: raw.source as string | undefined,
+    source_type: (raw.source_type as string) || (raw.source as string),
+    source_label: (raw.source_label as string) || null,
+    total_count: total,
+    succeeded_count: succeeded,
+    failed_count: failed,
+    total_items: total,
+    processed_items: succeeded,
+    failed_items: failed,
+    items,
+    created_at: raw.created_at as string | undefined,
+    updated_at: (raw.updated_at as string) || null,
+  };
+}
+
+export async function uploadCatalogFile(
+  file: File
+): Promise<CatalogUploadResult> {
+  const form = new FormData();
+  form.append("file", file);
+  return request<CatalogUploadResult>("/catalogs/imports/upload-direct", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export async function seedBlueprintCatalog(): Promise<unknown> {
+  return request("/products/seed-blueprint-fixtures", { method: "POST" });
+}
+
+export async function createUrlImport(
+  urls: string[],
+  runAuditAfterImport = true,
+  sourceLabel = "direct-url-audit"
+): Promise<URLImportJobCreateResponse> {
+  return request<URLImportJobCreateResponse>("/catalogs/url-imports", {
+    method: "POST",
+    body: JSON.stringify({
+      urls,
+      run_audit_after_import: runAuditAfterImport,
+      source_label: sourceLabel,
+    }),
+  });
+}
+
+export async function fetchUrlImportStatus(
+  importId: string
+): Promise<URLImportJobStatus> {
+  const raw = await request<Record<string, unknown>>(
+    `/catalogs/url-imports/${importId}`
+  );
+  return normalizeUrlImportStatus(raw);
+}
+
+export async function processUrlImportNow(
+  importId: string
+): Promise<URLImportJobStatus> {
+  const raw = await request<Record<string, unknown>>(
+    `/catalogs/url-imports/${importId}/process`,
+    { method: "POST" }
+  );
+  return normalizeUrlImportStatus(raw);
+}
+
+// ---------------------------------------------------------------------------
+// AI Suggestions / Usage
+// ---------------------------------------------------------------------------
+
+export interface FieldProposal {
+  field: "title" | "description";
+  proposed_text: string;
+  supported_by?: string[];
+  rationale?: string;
+  review_required?: boolean;
+}
+
+export interface SuggestionItem {
+  id: string;
+  product_version_id: string;
+  product_id: string;
+  sku: string;
+  product_title?: string | null;
+  prompt_version?: string;
+  model_id?: string;
+  proposed_patch?: {
+    proposals?: FieldProposal[];
+    warnings?: string[];
+    [key: string]: unknown;
+  };
+  validation_result?: Record<string, unknown>;
+  status: string;
+  created_at: string;
+  source_url?: string | null;
+  extractor_version?: string | null;
+  field_provenance?: Record<string, unknown> | null;
+}
+
+export interface UsageSummary {
+  current_month_tokens: number;
+  monthly_token_quota: number;
+  quota_used_percentage: number;
+  approximate_cost_usd: number;
+  total_requests: number;
+  by_model: Record<string, unknown>;
+}
+
+export async function fetchSuggestions(
+  status?: string
+): Promise<SuggestionItem[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request<SuggestionItem[]>(`/suggestions${qs}`);
+}
+
+export async function generateSuggestions(
+  forceRegenerate = false,
+  maxItems = 25
+): Promise<unknown> {
+  return request("/suggestions/generate", {
+    method: "POST",
+    body: JSON.stringify({
+      max_items: maxItems,
+      force_regenerate: forceRegenerate,
+    }),
+  });
+}
+
+export async function fetchUsageSummary(): Promise<UsageSummary> {
+  return request<UsageSummary>("/usage");
+}
+
+// ---------------------------------------------------------------------------
+// Review
+// ---------------------------------------------------------------------------
+
+export interface ReviewSummary {
+  total_suggestions: number;
+  pending_review: number;
+  approved: number;
+  partially_approved: number;
+  rejected: number;
+  blocked: number;
+  changesets_pending_export: number;
+}
+
+export interface ReviewDecisionPayload {
+  decision: "APPROVE" | "REJECT" | "EDIT_AND_APPROVE";
+  approved_fields?: Array<"title" | "description">;
+  custom_edits?: Record<string, string>;
+  rejection_reason?: string;
+}
+
+export interface ApprovedChangesetItem {
+  id: string;
+  org_id: string;
+  product_id: string;
+  sku: string;
+  product_title?: string | null;
+  source_version_id: string;
+  source_version_hash: string;
+  suggestion_id: string;
+  review_decision_id: string;
+  applied_patch: {
+    title?: string;
+    description?: string;
+    [key: string]: unknown;
+  };
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function fetchReviewSummary(): Promise<ReviewSummary> {
+  return request<ReviewSummary>("/review/summary");
+}
+
+export async function submitReviewDecision(
+  suggestionId: string,
+  payload: ReviewDecisionPayload
+): Promise<unknown> {
+  return request(`/suggestions/${suggestionId}/decision`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function submitBulkDecision(
+  suggestionIds: string[],
+  decision: "APPROVE" | "REJECT"
+): Promise<unknown> {
+  return request("/suggestions/bulk-decision", {
+    method: "POST",
+    body: JSON.stringify({
+      suggestion_ids: suggestionIds,
+      decision,
+      approved_fields: ["title", "description"],
+    }),
+  });
+}
+
+export async function fetchChangesets(
+  statusFilter?: string
+): Promise<ApprovedChangesetItem[]> {
+  const qs = statusFilter
+    ? `?status=${encodeURIComponent(statusFilter)}`
+    : "";
+  return request<ApprovedChangesetItem[]>(`/changesets${qs}`);
+}
+
+// ---------------------------------------------------------------------------
+// Delivery / Exports
+// ---------------------------------------------------------------------------
+
+export interface ExportJobItem {
+  id: string;
+  org_id: string;
+  export_type: string;
+  status: string;
+  object_key?: string | null;
+  checksum?: string | null;
+  record_count: number;
+  file_size_bytes: number;
+  download_url?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export async function triggerExport(
+  exportType: "CSV" | "PDF" | "BUNDLE",
+  auditRunId?: string
+): Promise<ExportJobItem> {
+  return request<ExportJobItem>("/exports", {
+    method: "POST",
+    body: JSON.stringify({
+      export_type: exportType,
+      audit_run_id: auditRunId || null,
+      include_traceability_columns: true,
+    }),
+  });
+}
+
+export async function fetchExports(
+  exportType?: string
+): Promise<ExportJobItem[]> {
+  const qs = exportType
+    ? `?export_type=${encodeURIComponent(exportType)}`
+    : "";
+  return request<ExportJobItem[]>(`/exports${qs}`);
+}
+
+// ---------------------------------------------------------------------------
+// Shopify
+// ---------------------------------------------------------------------------
+
+export interface ShopifyStoreStatusResponse {
+  store_id: string;
+  platform: string;
+  external_store_id: string;
+  is_connected: boolean;
+  sync_cursor?: string | null;
+  total_products: number;
+}
+
+export interface ShopifyConnectResponse {
+  store_id: string;
+  shop_domain: string;
+  authorization_url: string;
+  mock_mode: boolean;
+  is_connected: boolean;
+}
+
+export interface ShopifySyncResponse {
+  status: string;
+  store_id: string;
+  products_synced: number;
+  new_versions_created: number;
+  unchanged_count: number;
+  cursor?: string | null;
+  message?: string | null;
+  new_products?: number | null;
+  updated_products?: number | null;
+  skipped_unchanged?: number | null;
+  skipped_quota?: number | null;
+}
+
+export interface PublishJobResponse {
+  id: string;
+  org_id: string;
+  store_id: string;
+  approved_changeset_id: string;
+  status: string;
+  preflight_passed: boolean;
+  published_fields: string[];
+  verified_live: boolean;
+  error_message?: string | null;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export async function fetchShopifyStatus(): Promise<ShopifyStoreStatusResponse> {
+  return request<ShopifyStoreStatusResponse>("/stores/shopify/status");
+}
+
+export async function connectShopifyStore(
+  shopDomain: string,
+  accessToken?: string
+): Promise<ShopifyConnectResponse> {
+  return request<ShopifyConnectResponse>("/stores/shopify/connect", {
+    method: "POST",
+    body: JSON.stringify({
+      shop_domain: shopDomain,
+      access_token: accessToken || null,
+    }),
+  });
+}
+
+export async function syncShopifyCatalog(
+  storeId?: string,
+  maxProducts = 50
+): Promise<ShopifySyncResponse> {
+  return request<ShopifySyncResponse>("/stores/shopify/sync", {
+    method: "POST",
+    body: JSON.stringify({
+      store_id: storeId || null,
+      max_products: maxProducts,
+    }),
+  });
+}
+
+export async function publishChangesetToShopify(
+  changesetId: string,
+  storeId?: string
+): Promise<PublishJobResponse> {
+  return request<PublishJobResponse>("/stores/shopify/publish", {
+    method: "POST",
+    body: JSON.stringify({
+      changeset_id: changesetId,
+      store_id: storeId || null,
+    }),
+  });
+}
+
+export async function fetchPublishJobs(): Promise<PublishJobResponse[]> {
+  return request<PublishJobResponse[]>("/publish-jobs");
+}
+
+// ---------------------------------------------------------------------------
+// Observability
+// ---------------------------------------------------------------------------
+
+export interface SystemReadinessResponse {
+  status: string;
+  timestamp?: string;
+  environment?: string;
+  version?: string;
+  checks?: {
+    database?: { status: string; latency_ms?: number; error?: string };
+    rules_engine?: {
+      status: string;
+      rules_loaded?: number;
+      dimensions_count?: number;
+      dimensions?: string[];
+      error?: string;
+    };
+    encryption?: { status: string; algorithm?: string; error?: string };
+    storage?: { status: string; provider?: string; bucket?: string };
+    [key: string]: unknown;
+  };
+}
+
+export interface ObservabilityStatsResponse {
+  http?: {
+    total_requests?: number;
+    error_rate_pct?: number;
+    latencies_ms?: {
+      avg?: number;
+      p50?: number;
+      p90?: number;
+      p95?: number;
+      p99?: number;
+    };
+  };
+  [key: string]: unknown;
+}
+
+export async function fetchSystemReadiness(): Promise<SystemReadinessResponse> {
+  return request<SystemReadinessResponse>("/observability/readiness");
+}
+
+export async function fetchObservabilityStats(): Promise<ObservabilityStatsResponse> {
+  return request<ObservabilityStatsResponse>("/observability/stats");
+}

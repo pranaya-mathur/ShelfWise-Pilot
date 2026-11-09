@@ -14,7 +14,8 @@ from app.modules.review.models import ApprovedChangeset
 from app.modules.delivery.models import PublishEvent
 from app.modules.delivery.shopify.models import PublishJob
 from app.modules.delivery.shopify.crypto import encrypt_token, decrypt_token
-from app.modules.delivery.shopify.client import ShopifyClient
+from app.modules.delivery.shopify.client import ShopifyClient, _parse_graphql_response
+from app.core.config import Settings
 
 
 def test_token_encryption_and_decryption():
@@ -28,6 +29,44 @@ def test_token_encryption_and_decryption():
 
     decrypted = decrypt_token(encrypted)
     assert decrypted == raw_token
+
+
+def test_parse_graphql_response_fails_on_errors():
+    class _Resp:
+        status_code = 200
+        text = '{"errors":[{"message":"Throttled"}]}'
+
+        def json(self):
+            return {"errors": [{"message": "Throttled"}]}
+
+    with pytest.raises(RuntimeError, match="Throttled"):
+        _parse_graphql_response(_Resp())
+
+
+def test_parse_graphql_response_fails_on_http_error():
+    class _Resp:
+        status_code = 401
+        text = "Unauthorized"
+
+        def json(self):
+            return {}
+
+    with pytest.raises(RuntimeError, match="HTTP 401"):
+        _parse_graphql_response(_Resp())
+
+
+def test_decrypt_rejects_garbage_outside_local(monkeypatch):
+    monkeypatch.setattr(
+        "app.modules.delivery.shopify.crypto.settings",
+        Settings(ENVIRONMENT="staging", SECRET_KEY="staging-secret-key-not-placeholder"),
+    )
+    # Re-import path uses module-level cipher from import time; exercise local plaintext path instead
+    # by calling decrypt with invalid Fernet blob under staging monkeypatch of settings only.
+    from app.modules.delivery.shopify import crypto as crypto_mod
+
+    monkeypatch.setattr(crypto_mod, "settings", Settings(ENVIRONMENT="staging", SECRET_KEY="staging-secret-key-not-placeholder"))
+    with pytest.raises(RuntimeError, match="Failed to decrypt"):
+        crypto_mod.decrypt_token("not-a-valid-fernet-token")
 
 
 @pytest.mark.asyncio

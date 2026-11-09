@@ -27,7 +27,7 @@ class Store(Base, TimestampMixin):
     )
     platform: Mapped[str] = mapped_column(String(50), nullable=False, default="csv")
     external_store_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    encrypted_credentials_ref: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    encrypted_credentials_ref: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     sync_cursor: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # Relationships

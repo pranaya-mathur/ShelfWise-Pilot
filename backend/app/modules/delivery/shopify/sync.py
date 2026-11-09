@@ -39,8 +39,10 @@ class ShopifySyncEngine:
             after=store.sync_cursor,
         )
 
-        new_versions_count = 0
+        new_products = 0
+        updated_products = 0
         unchanged_count = 0
+        skipped_quota = 0
 
         for node in raw_nodes:
             external_id = str(node.get("id"))
@@ -65,6 +67,13 @@ class ShopifySyncEngine:
             category = snapshot.get("category") or "General"
 
             if not product:
+                from app.modules.identity.quotas import remaining_sku_slots
+
+                slots = await remaining_sku_slots(db, store.org_id)
+                if slots <= 0:
+                    skipped_quota += 1
+                    continue
+
                 # Create Master Product
                 product = Product(
                     org_id=store.org_id,
@@ -87,7 +96,7 @@ class ShopifySyncEngine:
                 db.add(v1)
                 await db.flush()
                 product.current_version_id = v1.id
-                new_versions_count += 1
+                new_products += 1
 
             else:
                 # Existing product: check checksum of latest version
@@ -109,7 +118,7 @@ class ShopifySyncEngine:
                     product.current_version_id = next_ver.id
                     product.category = category
                     product.sku = sku
-                    new_versions_count += 1
+                    updated_products += 1
 
         # 2. Advance store sync cursor
         if page_info and page_info.get("endCursor"):
@@ -117,17 +126,29 @@ class ShopifySyncEngine:
 
         await db.commit()
 
+        new_versions_count = new_products + updated_products
+        imported = new_versions_count + unchanged_count
+        message = (
+            f"Fetched {len(raw_nodes)} products from Shopify: "
+            f"{new_products} new, {updated_products} updated, "
+            f"{unchanged_count} unchanged"
+        )
+        if skipped_quota:
+            message += f", {skipped_quota} skipped (SKU quota exceeded)"
+        message += "."
+
         return ShopifySyncResponse(
             status="COMPLETED",
             store_id=store.id,
-            products_synced=len(raw_nodes),
+            products_synced=imported,
             new_versions_created=new_versions_count,
             unchanged_count=unchanged_count,
             cursor=store.sync_cursor,
-            message=f"Synced {len(raw_nodes)} products from Shopify successfully.",
-            new_products=new_versions_count,
-            updated_products=0,
+            message=message,
+            new_products=new_products,
+            updated_products=updated_products,
             skipped_unchanged=unchanged_count,
+            skipped_quota=skipped_quota,
         )
 
     @classmethod

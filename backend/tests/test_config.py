@@ -29,3 +29,22 @@ def test_invalid_environment():
     with pytest.raises(ValidationError):
         Settings(ENVIRONMENT="invalid_env")
 
+
+def test_mock_fallback_only_in_local():
+    """Silent AI/Shopify mocks are gated to ENVIRONMENT=local."""
+    local = Settings(
+        ENVIRONMENT="local",
+        AI_ALLOW_MOCK_FALLBACK=True,
+        SHOPIFY_ALLOW_MOCK=True,
+    )
+    assert local.allow_ai_mock_fallback is True
+    assert local.allow_shopify_mock is True
+
+    staging = Settings(
+        ENVIRONMENT="staging",
+        AI_ALLOW_MOCK_FALLBACK=True,
+        SHOPIFY_ALLOW_MOCK=True,
+    )
+    assert staging.allow_ai_mock_fallback is False
+    assert staging.allow_shopify_mock is False
+

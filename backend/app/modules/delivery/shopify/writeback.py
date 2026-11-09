@@ -114,14 +114,29 @@ class ShopifyWritebackEngine:
         db.add(job)
         await db.flush()
 
-        raw_token = decrypt_token(store.encrypted_credentials_ref or "")
-        client = ShopifyClient(shop_domain=store.external_store_id, access_token=raw_token)
+        try:
+            raw_token = decrypt_token(store.encrypted_credentials_ref or "")
+            client = ShopifyClient(
+                shop_domain=store.external_store_id,
+                access_token=raw_token,
+            )
+        except RuntimeError as exc:
+            job.status = "FAILED"
+            job.error_message = str(exc)
+            await db.commit()
+            return cls._serialize_job(job, changeset=changeset)
 
         # =====================================================================
         # 4. State: VERSION_CHECK (Preflight Concurrency Gate)
         # =====================================================================
         job.status = "VERSION_CHECK"
-        live_product = await client.fetch_single_product(external_id)
+        try:
+            live_product = await client.fetch_single_product(external_id)
+        except RuntimeError as exc:
+            job.status = "FAILED"
+            job.error_message = f"Shopify preflight failed: {exc}"
+            await db.commit()
+            return cls._serialize_job(job, changeset=changeset)
 
         if not live_product:
             job.status = "FAILED"
@@ -152,10 +167,16 @@ class ShopifyWritebackEngine:
         # 5. State: APPLYING (Field-Isolated Mutation)
         # =====================================================================
         job.status = "APPLYING"
-        updated_prod, user_errors = await client.update_product(
-            external_id=external_id,
-            patch=changeset.applied_patch,
-        )
+        try:
+            updated_prod, user_errors = await client.update_product(
+                external_id=external_id,
+                patch=changeset.applied_patch,
+            )
+        except RuntimeError as exc:
+            job.status = "FAILED"
+            job.error_message = f"Shopify writeback failed: {exc}"
+            await db.commit()
+            return cls._serialize_job(job, changeset=changeset)
 
         if user_errors:
             job.status = "FAILED"
