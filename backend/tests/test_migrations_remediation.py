@@ -35,6 +35,18 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 HEAD = "0005_audit_remediation"
 PREV = "0004_product_identity_and_job_leases"
 
+
+def _latest_head() -> str:
+    """Current alembic head (0005 is an ancestor; later commercial-MVP revisions extend the chain)."""
+    from alembic.script import ScriptDirectory as _SD
+
+    cfg = Config(str(BACKEND_DIR / "alembic.ini"))
+    cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    return _SD.from_config(cfg).get_current_head()
+
+
+LATEST = _latest_head()
+
 EXPECTED_IDEMPOTENCY_COLUMNS = {
     "id", "org_id", "operation", "key", "request_fingerprint", "response_ref", "status", "created_at", "expires_at",
 }
@@ -154,16 +166,17 @@ def sqlite_engine(tmp_path):
 
 def test_single_head_is_0005_and_chain_is_linear():
     script = ScriptDirectory.from_config(_cfg())
-    assert script.get_heads() == [HEAD]
+    assert script.get_heads() == [LATEST]
     rev = script.get_revision(HEAD)
     assert rev.down_revision == PREV
     chain = [r.revision for r in script.walk_revisions()]
-    assert chain == [HEAD, PREV, "0003_full_domain_schema", "0002_auth_password_hash", "0001_initial_tenancy"]
+    assert chain[-5:] == [HEAD, PREV, "0003_full_domain_schema", "0002_auth_password_hash", "0001_initial_tenancy"]
+    assert len(chain) == len(set(chain))  # linear, no forks
 
 
 def test_fresh_sqlite_upgrade_head_creates_0005_objects(sqlite_engine):
     _run(sqlite_engine, command.upgrade, "head")
-    assert _version(sqlite_engine) == HEAD
+    assert _version(sqlite_engine) == LATEST
     evidence = _assert_0005_schema(sqlite_engine)
     _assert_unique_enforced(sqlite_engine)
     _evidence("sqlite_fresh_upgrade_head", version=_version(sqlite_engine), tables=len(inspect(sqlite_engine).get_table_names()), **evidence)
@@ -172,7 +185,7 @@ def test_fresh_sqlite_upgrade_head_creates_0005_objects(sqlite_engine):
 def test_upgrade_head_twice_is_a_noop(sqlite_engine):
     _run(sqlite_engine, command.upgrade, "head")
     _run(sqlite_engine, command.upgrade, "head")
-    assert _version(sqlite_engine) == HEAD
+    assert _version(sqlite_engine) == LATEST
     _assert_0005_schema(sqlite_engine)
 
 
@@ -194,7 +207,7 @@ def test_upgrade_from_0004_preserves_existing_rows_and_defaults_new_columns(sqli
         )
 
     _run(sqlite_engine, command.upgrade, "head")
-    assert _version(sqlite_engine) == HEAD
+    assert _version(sqlite_engine) == LATEST
     with sqlite_engine.connect() as conn:
         row = conn.execute(
             text("select status, processed_rows, claim_owner, lease_token, lease_generation from catalog_imports where id = :id"),
@@ -216,7 +229,7 @@ def test_0005_is_idempotent_over_create_all_schema(sqlite_engine):
         conn.execute(text("create table alembic_version (version_num varchar(32) not null primary key)"))
         conn.execute(text("insert into alembic_version values (:v)"), {"v": PREV})
     _run(sqlite_engine, command.upgrade, "head")  # every step must detect existing objects and skip
-    assert _version(sqlite_engine) == HEAD
+    assert _version(sqlite_engine) == LATEST
     _assert_0005_schema(sqlite_engine)
     _evidence("sqlite_create_all_then_upgrade", result="no error; existing 0005 objects detected and skipped")
 
@@ -295,7 +308,7 @@ def pg_database():
 def test_pg_fresh_upgrade_head_downgrade_and_reupgrade(pg_database):
     engine = pg_database["engine"]
     _run(engine, command.upgrade, "head")
-    assert _version(engine) == HEAD
+    assert _version(engine) == LATEST
     up = _assert_0005_schema(engine)
     _assert_unique_enforced(engine)
 
@@ -361,9 +374,9 @@ def test_pg_real_alembic_cli_upgrade_head(pg_database):
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     log = proc.stderr + proc.stdout
-    assert f"-> {HEAD}" in log
+    assert f"-> {LATEST}" in log
     engine = pg_database["engine"]
-    assert _version(engine) == HEAD
+    assert _version(engine) == LATEST
     ev = _assert_0005_schema(engine)
 
     # second run must be a clean no-op

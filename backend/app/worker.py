@@ -227,19 +227,34 @@ async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, ses
                     result_summary={"audited_products": len(product_ids)},
                 )
             else:
-                # Handlers for remaining job types land in later batches; mark completed with stub result
-                # only for explicitly queued types that Batch A wires (EXPORT deferred to delivery path).
-                await job_service.complete_job(
-                    db,
-                    job=job,
-                    owner=owner,
-                    token=token,
-                    status_value="COMPLETED",
-                    result_summary={
-                        "message": f"Job type '{job.job_type}' acknowledged by worker",
-                        "handler": "generic",
-                    },
-                )
+                from app.modules.jobs.handlers import get_handler
+
+                handler = get_handler(job.job_type)
+                if handler is not None:
+                    outcome = await handler(db, job)
+                    await job_service.complete_job(
+                        db,
+                        job=job,
+                        owner=owner,
+                        token=token,
+                        status_value=outcome.status,
+                        result_summary=outcome.summary,
+                        error_code=outcome.error_code,
+                        error_message=outcome.error_message,
+                    )
+                else:
+                    # Unregistered job types are acknowledged honestly (no fake work is recorded).
+                    await job_service.complete_job(
+                        db,
+                        job=job,
+                        owner=owner,
+                        token=token,
+                        status_value="COMPLETED",
+                        result_summary={
+                            "message": f"Job type '{job.job_type}' has no registered handler; acknowledged only",
+                            "handler": "none",
+                        },
+                    )
 
             queue_service.delete_message(receipt_handle)
             return True
@@ -278,8 +293,22 @@ async def worker_loop():
         expire_on_commit=False,
     )
 
+    last_schedule_tick = 0.0
     while RUNNING:
         try:
+            # SW-020: due scheduled syncs are claimed atomically per slot, so multiple workers are safe.
+            if time.monotonic() - last_schedule_tick >= 60:
+                last_schedule_tick = time.monotonic()
+                try:
+                    from app.modules.acquisition.sync import run_due_schedules
+
+                    async with session_factory() as sched_db:
+                        queued = await run_due_schedules(sched_db)
+                        if queued:
+                            logger.info(f"Scheduler queued {len(queued)} sync run(s).")
+                except Exception as sched_err:  # scheduler failure must never stop job processing
+                    logger.error(f"Scheduler tick failed: {sched_err}")
+
             messages = queue_service.poll_import_messages(
                 max_messages=settings.SQS_MAX_MESSAGES,
                 wait_time_seconds=settings.SQS_WAIT_TIME_SECONDS,

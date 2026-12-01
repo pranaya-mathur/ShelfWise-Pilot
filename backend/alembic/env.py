@@ -15,6 +15,7 @@ import app.modules.delivery.models    # noqa: F401
 import app.modules.delivery.shopify.models  # noqa: F401
 import app.core.idempotency  # noqa: F401  (idempotency_records, AUD-007)
 import app.modules.jobs.models  # noqa: F401  (durable_jobs, SW-030)
+import app.modules.acquisition.models  # noqa: F401  (discovery/sync, SW-016/017/020)
 
 # Alembic Config object
 config = context.config

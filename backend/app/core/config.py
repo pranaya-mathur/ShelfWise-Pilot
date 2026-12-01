@@ -97,6 +97,8 @@ class Settings(BaseSettings):
     SHOPIFY_API_VERSION: str = "2024-04"
     SHOPIFY_CLIENT_ID: Optional[str] = None
     SHOPIFY_CLIENT_SECRET: Optional[str] = None
+    # Webhook HMAC secret (defaults to the app client secret when unset; webhooks are rejected if neither exists)
+    SHOPIFY_WEBHOOK_SECRET: Optional[str] = None
     SHOPIFY_SCOPES: str = "read_products,write_products"
     # Mock Shopify GraphQL only when ENVIRONMENT=local and this flag is True.
     SHOPIFY_ALLOW_MOCK: bool = True

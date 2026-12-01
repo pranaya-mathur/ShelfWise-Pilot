@@ -39,3 +39,6 @@ pytest-asyncio>=0.23.0,<0.25.0
 
 # Web Scraping & Crawling
 scrapy>=2.11.0,<3.0.0
+
+# Sitemap XML hardening
+defusedxml>=0.7.1,<0.8.0

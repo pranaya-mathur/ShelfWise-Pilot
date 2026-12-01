@@ -14,6 +14,7 @@ import ShopifyConnectCard from "@/components/ShopifyConnectCard";
 import PilotReadinessCard from "@/components/PilotReadinessCard";
 import ProductCatalog from "@/components/ProductCatalog";
 import JobCenter from "@/components/JobCenter";
+import DataSourcesWorkspace from "@/components/DataSourcesWorkspace";
 import {
   ArrowRight,
   Play,
@@ -515,6 +516,8 @@ export default function Home() {
                 onImportComplete={loadAuditData}
                 onNavigateTab={setActiveTab}
               />
+
+              <DataSourcesWorkspace showDiscovery={false} />
 
               {/* 3 Step Guidance */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

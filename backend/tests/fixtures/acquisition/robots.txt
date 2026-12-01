@@ -1,0 +1,6 @@
+User-agent: *
+Disallow: /private/
+Disallow: /products/secret
+Allow: /products/secret-public
+Sitemap: https://shop.example/sitemap.xml
+Sitemap: https://evil.example/sitemap.xml

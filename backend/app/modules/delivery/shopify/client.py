@@ -164,9 +164,11 @@ class ShopifyClient:
         self,
         first: int = 50,
         after: Optional[str] = None,
+        updated_since: Optional[str] = None,
     ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
         """
         Executes GraphQL products query returning raw node dicts and pageInfo.
+        ``updated_since`` (ISO-8601) adds a Shopify search filter for incremental sync (SW-020).
         """
         if self.is_mock_mode:
             await self._simulate_rate_limit(cost_points=10)
@@ -178,8 +180,8 @@ class ShopifyClient:
             return items, page_info
 
         query = """
-        query FetchProductsBatch($first: Int!, $after: String) {
-          products(first: $first, after: $after) {
+        query FetchProductsBatch($first: Int!, $after: String, $query: String) {
+          products(first: $first, after: $after, query: $query) {
             pageInfo {
               hasNextPage
               endCursor
@@ -229,7 +231,14 @@ class ShopifyClient:
             async with httpx.AsyncClient(timeout=30.0) as client:
                 resp = await client.post(
                     self.graphql_endpoint,
-                    json={"query": query, "variables": {"first": first, "after": after}},
+                    json={
+                        "query": query,
+                        "variables": {
+                            "first": first,
+                            "after": after,
+                            "query": f"updated_at:>'{updated_since}'" if updated_since else None,
+                        },
+                    },
                     headers=headers,
                 )
                 data = _parse_graphql_response(resp)

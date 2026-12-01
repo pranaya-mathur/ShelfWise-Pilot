@@ -93,17 +93,13 @@ def upgrade() -> None:
             sa.Column("version_seq", sa.Integer(), nullable=False, server_default="1"),
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=True),
             sa.Column("updated_at", sa.DateTime(timezone=True), nullable=True),
+            sa.UniqueConstraint("product_id", "sku", name="uq_variants_product_sku"),
+            sa.UniqueConstraint("store_id", "external_variant_id", name="uq_variants_store_external_id"),
         )
         op.create_index("ix_product_variants_org_id", "product_variants", ["org_id"])
         op.create_index("ix_product_variants_product_id", "product_variants", ["product_id"])
         op.create_index("ix_product_variants_store_id", "product_variants", ["store_id"])
         op.create_index("ix_product_variants_sku", "product_variants", ["sku"])
-        if not _has_index("product_variants", "uq_variants_product_sku"):
-            op.create_unique_constraint("uq_variants_product_sku", "product_variants", ["product_id", "sku"])
-        if not _has_index("product_variants", "uq_variants_store_external_id"):
-            op.create_unique_constraint(
-                "uq_variants_store_external_id", "product_variants", ["store_id", "external_variant_id"]
-            )
 
     # --- Durable jobs ---
     if not _has_table("durable_jobs"):

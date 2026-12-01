@@ -14,7 +14,7 @@ Enforces:
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Iterable, Optional, Sequence
 from urllib.parse import urljoin
 import httpx
 
@@ -48,6 +48,25 @@ class FetchResult:
     content_type: str
     fetched_at: datetime
     content_length: int
+
+
+@dataclass
+class RawFetchResult:
+    """Bounded raw-bytes fetch outcome (sitemaps, robots.txt, collection JSON; SW-016/017)."""
+
+    content: bytes
+    status_code: int
+    final_url: str
+    content_type: str
+    fetched_at: datetime
+    content_length: int
+
+
+def _host_allowed(hostname: Optional[str], allowed_hosts: Optional[Iterable[str]]) -> bool:
+    if allowed_hosts is None:
+        return True
+    host = (hostname or "").lower().rstrip(".")
+    return host in {h.lower().rstrip(".") for h in allowed_hosts}
 
 
 class SafeHttpFetcher:
@@ -190,5 +209,105 @@ class SafeHttpFetcher:
                 )
 
 
+async def _fetch_resource(
+    cls,
+    url: str,
+    *,
+    allowed_content_types: Sequence[str],
+    max_bytes: Optional[int] = None,
+    allowed_hosts: Optional[Iterable[str]] = None,
+    accept: str = "*/*",
+) -> RawFetchResult:
+    """
+    Bounded, SSRF-pinned fetch of a NON-HTML resource (XML sitemap, gzip sitemap, robots.txt, JSON).
+
+    Same guarantees as ``fetch`` (validate once, connect to the validated IP, re-validate/re-pin every
+    redirect hop, size cap, timeouts) plus an optional ``allowed_hosts`` domain allowlist enforced on
+    the initial URL AND on every redirect hop (``DOMAIN_ESCAPE``) so discovery can never leave the
+    merchant's seed domain.
+    """
+    from urllib.parse import urlsplit
+
+    limit = int(max_bytes or cls.MAX_BYTES)
+    target = SSRFValidator.validate_and_pin(url)
+    if not _host_allowed(target.hostname, allowed_hosts):
+        raise FetchError("DOMAIN_ESCAPE", f"Host '{target.hostname}' is outside the allowed domain set")
+    current_url = target.url
+    redirect_count = 0
+    limits = httpx.Limits(max_keepalive_connections=5, max_connections=10)
+    timeout = httpx.Timeout(timeout=15.0, connect=cls.CONNECT_TIMEOUT, read=10.0, write=5.0, pool=5.0)
+    headers = {
+        "User-Agent": cls.USER_AGENT,
+        "Accept": accept,
+        "Cache-Control": "no-cache",
+    }
+    async with httpx.AsyncClient(limits=limits, timeout=timeout, follow_redirects=False) as client:
+        while True:
+            try:
+                response = await client.get(
+                    target.pinned_url,
+                    headers={**headers, **target.request_headers},
+                    extensions=target.httpx_extensions,
+                )
+            except httpx.ConnectTimeout:
+                raise FetchError("TIMEOUT", f"Connection timed out for {current_url}")
+            except httpx.ReadTimeout:
+                raise FetchError("TIMEOUT", f"Read timed out for {current_url}")
+            except httpx.RequestError as e:
+                raise FetchError("NETWORK_ERROR", f"Network connection failed: {str(e)}")
+
+            if response.status_code in (301, 302, 303, 307, 308):
+                redirect_count += 1
+                if redirect_count > cls.MAX_REDIRECTS:
+                    raise FetchError("TOO_MANY_REDIRECTS", f"Exceeded maximum redirects ({cls.MAX_REDIRECTS})")
+                location = response.headers.get("Location")
+                if not location:
+                    raise FetchError("INVALID_REDIRECT", "Redirect missing Location header")
+                next_url = urljoin(current_url, location)
+                host = urlsplit(next_url).hostname
+                if not _host_allowed(host, allowed_hosts):
+                    raise FetchError("DOMAIN_ESCAPE", f"Redirect to '{host}' leaves the allowed domain set")
+                target = SSRFValidator.validate_and_pin(next_url)
+                if not _host_allowed(target.hostname, allowed_hosts):
+                    raise FetchError("DOMAIN_ESCAPE", f"Redirect to '{target.hostname}' leaves the allowed domain set")
+                current_url = target.url
+                continue
+
+            if response.status_code == 404:
+                raise FetchError("HTTP_404_NOT_FOUND", f"Resource not found at {current_url}", status_code=404)
+            if response.status_code == 403:
+                raise FetchError("ACCESS_BLOCKED", f"Access forbidden (403) at {current_url}", status_code=403)
+            if response.status_code == 429:
+                raise FetchError("RATE_LIMITED", "Server responded with 429 Too Many Requests", status_code=429)
+            if response.status_code >= 400:
+                raise FetchError("HTTP_ERROR", f"HTTP {response.status_code} error", status_code=response.status_code)
+
+            content_type = response.headers.get("content-type", "").lower()
+            if allowed_content_types and not any(t in content_type for t in allowed_content_types):
+                raise FetchError(
+                    "INVALID_CONTENT_TYPE",
+                    f"Disallowed content-type '{content_type}'.",
+                    status_code=response.status_code,
+                )
+
+            chunks = []
+            total = 0
+            async for chunk in response.aiter_bytes(chunk_size=65536):
+                total += len(chunk)
+                if total > limit:
+                    raise FetchError("PAYLOAD_TOO_LARGE", f"Resource exceeds maximum allowed size ({limit} bytes)")
+                chunks.append(chunk)
+            raw = b"".join(chunks)
+            return RawFetchResult(
+                content=raw,
+                status_code=response.status_code,
+                final_url=current_url,
+                content_type=content_type,
+                fetched_at=datetime.now(timezone.utc),
+                content_length=len(raw),
+            )
+
+
+SafeHttpFetcher.fetch_resource = classmethod(_fetch_resource)  # type: ignore[attr-defined]
 SafeHttpFetcher._original_fetch = SafeHttpFetcher.fetch
 

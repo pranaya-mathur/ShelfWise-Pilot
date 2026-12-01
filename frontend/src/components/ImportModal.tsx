@@ -30,7 +30,9 @@ import {
   URLImportItemStatus,
 } from "@/lib/api";
 
-export type ImportTabMode = "CSV_EXCEL" | "PRODUCT_URL" | "BULK_URL";
+import WebsiteDiscoveryPanel from "./WebsiteDiscoveryPanel";
+
+export type ImportTabMode = "CSV_EXCEL" | "PRODUCT_URL" | "BULK_URL" | "WEBSITE";
 
 interface ImportModalProps {
   isOpen?: boolean;
@@ -344,6 +346,22 @@ export default function ImportModal({
             <span>Bulk URLs</span>
             <span className="px-1.5 py-0.2 rounded text-[10px] bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300 font-mono">
               Batch (≤20)
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("WEBSITE")}
+            className={`flex-1 py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center space-x-2 transition-all ${
+              activeTab === "WEBSITE"
+                ? "bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-sm border border-slate-200 dark:border-slate-700"
+                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            }`}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>Website</span>
+            <span className="px-1.5 py-0.2 rounded text-[10px] bg-violet-100 dark:bg-violet-500/20 text-violet-700 dark:text-violet-300 font-mono">
+              Discover
             </span>
           </button>
 
@@ -816,6 +834,9 @@ export default function ImportModal({
               </button>
             </form>
           )}
+
+          {/* TAB 4: WEBSITE / SITEMAP / COLLECTION DISCOVERY */}
+          {activeTab === "WEBSITE" && <WebsiteDiscoveryPanel onConfirmed={onImportComplete} />}
 
           {/* TAB 3: CSV / EXCEL UPLOAD */}
           {activeTab === "CSV_EXCEL" && (

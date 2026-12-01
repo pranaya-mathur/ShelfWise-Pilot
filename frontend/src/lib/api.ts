@@ -923,6 +923,146 @@ export async function getDurableJobProgress(
   return request(`/jobs/${jobId}/progress`);
 }
 
+// ----------------------------------------------------------------------------
+// Batch B: discovery + data sources + sync
+// ----------------------------------------------------------------------------
+export interface DiscoverySessionOut {
+  id: string;
+  source_kind: string;
+  seed_url: string;
+  seed_host: string;
+  allowed_hosts: string[];
+  status: string;
+  stats: Record<string, unknown>;
+  error_code?: string | null;
+  error_message?: string | null;
+  import_ids: string[];
+  created_at: string;
+  completed_at?: string | null;
+  confirmed_at?: string | null;
+}
+
+export interface DiscoveredUrlOut {
+  id: string;
+  url: string;
+  normalized_url: string;
+  classification: string;
+  reason?: string | null;
+  source?: string | null;
+  lastmod?: string | null;
+  selected: boolean;
+  import_id?: string | null;
+  missing_since?: string | null;
+}
+
+export interface DataSourceOut {
+  id: string;
+  source_type: string;
+  name: string;
+  seed_url?: string | null;
+  store_id?: string | null;
+  sync_mode: string;
+  schedule_minutes?: number | null;
+  enabled: boolean;
+  next_run_at?: string | null;
+  last_run_at?: string | null;
+  last_success_at?: string | null;
+  last_status?: string | null;
+  config: Record<string, unknown>;
+}
+
+export interface SyncRunOut {
+  id: string;
+  data_source_id: string;
+  mode: string;
+  trigger: string;
+  status: string;
+  pages_fetched: number;
+  items_seen: number;
+  items_created: number;
+  items_updated: number;
+  items_unchanged: number;
+  items_failed: number;
+  items_skipped_fingerprint: number;
+  missing_flagged: number;
+  deletions_applied: number;
+  pagination_complete?: boolean | null;
+  error_code?: string | null;
+  error_message?: string | null;
+  details: Record<string, unknown>;
+  created_at: string;
+  completed_at?: string | null;
+}
+
+export async function createDiscovery(body: {
+  seed_url: string;
+  source_kind: "website" | "sitemap" | "collection";
+  max_urls?: number;
+  max_pages?: number;
+  exclude_patterns?: string[];
+  run_now?: boolean;
+}): Promise<DiscoverySessionOut> {
+  return request("/discovery", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function getDiscovery(id: string): Promise<DiscoverySessionOut> {
+  return request(`/discovery/${id}`);
+}
+
+export async function listDiscoveries(limit = 20): Promise<DiscoverySessionOut[]> {
+  return request(`/discovery?limit=${limit}`);
+}
+
+export async function previewDiscoveryUrls(
+  id: string,
+  params: { classification?: string; limit?: number; offset?: number } = {}
+): Promise<{ items: DiscoveredUrlOut[]; total: number; limit: number; offset: number }> {
+  const sp = new URLSearchParams();
+  if (params.classification) sp.set("classification", params.classification);
+  if (params.limit != null) sp.set("limit", String(params.limit));
+  if (params.offset != null) sp.set("offset", String(params.offset));
+  const q = sp.toString();
+  return request(`/discovery/${id}/urls${q ? `?${q}` : ""}`);
+}
+
+export async function updateDiscoverySelection(
+  id: string,
+  body: { select_ids?: string[]; deselect_ids?: string[]; select_classification?: string }
+): Promise<Record<string, unknown>> {
+  return request(`/discovery/${id}/selection`, { method: "PATCH", body: JSON.stringify(body) });
+}
+
+export async function confirmDiscovery(id: string, body: { run_audit?: boolean } = {}): Promise<Record<string, unknown>> {
+  return request(`/discovery/${id}/confirm`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function listDataSources(): Promise<DataSourceOut[]> {
+  return request("/sync/data-sources");
+}
+
+export async function createDataSource(body: {
+  source_type: string;
+  name: string;
+  seed_url?: string;
+  sync_mode?: string;
+  schedule_minutes?: number;
+}): Promise<DataSourceOut> {
+  return request("/sync/data-sources", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function triggerSync(
+  dataSourceId: string,
+  body: { mode?: string; run_now?: boolean } = {}
+): Promise<SyncRunOut> {
+  return request(`/sync/data-sources/${dataSourceId}/sync`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function listSyncRuns(dataSourceId?: string, limit = 25): Promise<SyncRunOut[]> {
+  const sp = new URLSearchParams({ limit: String(limit) });
+  if (dataSourceId) sp.set("data_source_id", dataSourceId);
+  return request(`/sync/runs?${sp.toString()}`);
+}
+
 /** Convenience namespace used by newer commercial MVP components. */
 export const api = {
   getProductsWorkspace,
@@ -931,4 +1071,14 @@ export const api = {
   listDurableJobs,
   cancelDurableJob,
   getDurableJobProgress,
+  createDiscovery,
+  getDiscovery,
+  listDiscoveries,
+  previewDiscoveryUrls,
+  updateDiscoverySelection,
+  confirmDiscovery,
+  listDataSources,
+  createDataSource,
+  triggerSync,
+  listSyncRuns,
 };

@@ -25,19 +25,31 @@ class ShopifySyncEngine:
         db: AsyncSession,
         store: Store,
         max_products: int = 50,
+        after_cursor: Optional[str] = None,
+        updated_since: Optional[str] = None,
+        manage_cursor: bool = True,
     ) -> ShopifySyncResponse:
         """
-        Executes catalog read-sync against Shopify GraphQL API.
+        Executes catalog read-sync against Shopify GraphQL API (one page).
+
+        ``after_cursor`` overrides the stored cursor (full/incremental orchestration, SW-020).
+        With ``manage_cursor`` (legacy single-click behaviour) the store cursor advances to the page end and is
+        reset to ``None`` once Shopify reports ``hasNextPage=false`` (pagination completion), so the next
+        click starts a fresh pass instead of resuming past the last page. Orchestrated syncs pass
+        ``manage_cursor=False`` and checkpoint the cursor themselves.
         """
         # Resolve access token
         raw_token = decrypt_token(store.encrypted_credentials_ref or "")
         client = ShopifyClient(shop_domain=store.external_store_id, access_token=raw_token)
 
         # 1. Fetch products batch from Shopify
-        raw_nodes, page_info = await client.fetch_products(
-            first=max_products,
-            after=store.sync_cursor,
-        )
+        fetch_kwargs: Dict[str, Any] = {
+            "first": max_products,
+            "after": after_cursor if after_cursor is not None else (store.sync_cursor if manage_cursor else None),
+        }
+        if updated_since:
+            fetch_kwargs["updated_since"] = updated_since
+        raw_nodes, page_info = await client.fetch_products(**fetch_kwargs)
 
         new_products = 0
         updated_products = 0
@@ -153,11 +165,13 @@ class ShopifySyncEngine:
                     )
 
         # 2. Advance store sync cursor (complete pagination lifecycle when hasNextPage)
-        if page_info and page_info.get("endCursor"):
-            store.sync_cursor = page_info.get("endCursor")
-        if page_info and not page_info.get("hasNextPage"):
-            # Full page consumed — leave cursor for incremental; mark complete in payload consumers
-            pass
+        has_next = bool((page_info or {}).get("hasNextPage"))
+        end_cursor = (page_info or {}).get("endCursor")
+        if manage_cursor:
+            if has_next and end_cursor:
+                store.sync_cursor = end_cursor
+            elif not has_next:
+                store.sync_cursor = None  # pagination complete: next pass starts from the beginning
 
         await db.commit()
 
@@ -178,7 +192,9 @@ class ShopifySyncEngine:
             products_synced=imported,
             new_versions_created=new_versions_count,
             unchanged_count=unchanged_count,
-            cursor=store.sync_cursor,
+            cursor=end_cursor if end_cursor else store.sync_cursor,
+            has_next_page=has_next,
+            end_cursor=end_cursor,
             message=message,
             new_products=new_products,
             updated_products=updated_products,
