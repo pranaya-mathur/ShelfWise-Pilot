@@ -13,7 +13,7 @@ from app.core.database import Base, TimestampMixin
 
 JSON_T = JSON().with_variant(JSONB, "postgresql")
 
-EVIDENCE_SOURCE_TYPES = ("manual", "url", "pdf", "csv", "shopify", "merchant_note")
+EVIDENCE_SOURCE_TYPES = ("manual", "url", "pdf", "csv", "shopify", "merchant_note", "ocr")
 EVIDENCE_STATUSES = ("ACTIVE", "CONFLICTED", "SUPERSEDED", "REJECTED")
 
 
