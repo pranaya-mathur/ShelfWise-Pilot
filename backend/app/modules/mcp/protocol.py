@@ -4,6 +4,8 @@ from __future__ import annotations
 import secrets
 from typing import Any, Dict, Optional, Tuple
 
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.modules.mcp.context import McpAuthContext
 from app.modules.mcp import tools as tool_reg
 
@@ -27,6 +29,7 @@ async def handle_message(
     *,
     auth: Optional[McpAuthContext],
     session_id: Optional[str],
+    db: Optional[AsyncSession] = None,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str], int]:
     """
     Process one JSON-RPC message.
@@ -72,11 +75,13 @@ async def handle_message(
     if method == "tools/call":
         if auth is None:
             return _err(req_id, -32001, "Unauthorized"), session_id, 401
+        if db is None:
+            return _err(req_id, -32002, "Database session unavailable"), session_id, 500
         name = (params or {}).get("name")
         arguments = (params or {}).get("arguments") or {}
         if not name:
             return _err(req_id, -32602, "Missing tool name"), session_id, 400
-        result = await tool_reg.call_tool(str(name), arguments, auth)
+        result = await tool_reg.call_tool(str(name), arguments, auth, db)
         return _ok(req_id, result), session_id, 200
 
     if is_notification:

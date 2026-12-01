@@ -182,7 +182,8 @@ async def test_oauth_metadata_and_dcr_pkce_mcp_flow():
         structured = call.json()["result"]["structuredContent"]
         # Tenant from token — spoofed org_id ignored
         assert structured["org_id"] == str(org_id)
-        assert structured["status"] == "not_implemented"
+        assert structured["status"] == "ok"
+        assert structured["data"]["org_name"] == "MCP Org"
 
         # Refresh rotation
         refreshed = await client.post(

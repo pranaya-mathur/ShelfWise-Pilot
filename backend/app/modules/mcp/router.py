@@ -4,10 +4,12 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import JSONResponse
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.database import get_async_db
 from app.modules.mcp.context import extract_bearer, require_mcp_auth, www_authenticate_header
 from app.modules.mcp.protocol import handle_message
 from app.modules.mcp.tokens import mcp_resource_url
@@ -40,7 +42,7 @@ async def mcp_health():
         "transport": "streamable_http",
         "resource": mcp_resource_url(),
         "tools_registered": 16,
-        "note": "Tool handlers complete in Batch C; discovery scaffold is live.",
+        "note": "Sixteen governed tools registered; async ops return durable job_ids.",
     }
 
 
@@ -64,6 +66,7 @@ async def mcp_post(
     origin: Optional[str] = Header(default=None, alias="Origin"),
     mcp_session_id: Optional[str] = Header(default=None, alias="Mcp-Session-Id"),
     mcp_protocol_version: Optional[str] = Header(default=None, alias="MCP-Protocol-Version"),
+    db: AsyncSession = Depends(get_async_db),
 ):
     if not _origin_allowed(origin):
         return JSONResponse({"error": "Origin not allowed"}, status_code=403)
@@ -102,6 +105,7 @@ async def mcp_post(
         body if isinstance(body, dict) else {},
         auth=auth,
         session_id=mcp_session_id,
+        db=db,
     )
 
     headers: Dict[str, str] = {}
