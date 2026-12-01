@@ -14,6 +14,7 @@ import app.modules.review.models      # noqa: F401
 import app.modules.delivery.models    # noqa: F401
 import app.modules.delivery.shopify.models  # noqa: F401
 import app.core.idempotency  # noqa: F401  (idempotency_records, AUD-007)
+import app.modules.jobs.models  # noqa: F401  (durable_jobs, SW-030)
 
 from app.modules.identity.router import router as workspace_router
 from app.modules.identity.auth_router import router as auth_router
@@ -24,6 +25,7 @@ from app.modules.review.router import router as review_router
 from app.modules.delivery.router import router as delivery_router
 from app.modules.delivery.shopify.router import router as shopify_router
 from app.modules.observability.router import router as observability_router
+from app.modules.jobs.router import router as jobs_router
 
 
 @asynccontextmanager
@@ -77,6 +79,7 @@ app.include_router(review_router, prefix=settings.API_V1_STR)
 app.include_router(delivery_router, prefix=settings.API_V1_STR)
 app.include_router(shopify_router, prefix=settings.API_V1_STR)
 app.include_router(observability_router, prefix=settings.API_V1_STR)
+app.include_router(jobs_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/metrics", tags=["Observability"])

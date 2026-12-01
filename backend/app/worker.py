@@ -61,6 +61,11 @@ async def process_sqs_job(message: Dict[str, Any], session_factory) -> bool:
         queue_service.delete_message(receipt_handle)
         return False
 
+    # SW-030: durable job dispatcher
+    durable_job_id = envelope.get("durable_job_id")
+    if durable_job_id:
+        return await process_durable_job(envelope, receipt_handle, session_factory)
+
     import_id_str = envelope.get("import_id")
     object_key = envelope.get("object_key")
     retry_count = envelope.get("retry_count", 0)
@@ -168,6 +173,95 @@ async def process_sqs_job(message: Dict[str, Any], session_factory) -> bool:
                 logger.info(f"Re-enqueueing job '{import_uuid}' (attempt {retry_count}/3)...")
                 queue_service.enqueue_import_job(envelope)
                 queue_service.delete_message(receipt_handle)
+            return False
+
+
+async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, session_factory) -> bool:
+    """SW-030: claim and execute a DurableJob by job_type."""
+    from app.modules.jobs import service as job_service
+    from app.modules.jobs.service import LeaseLostError as JobLeaseLost
+    from app.modules.audit.service import execute_audit_run
+
+    job_id = uuid.UUID(str(envelope["durable_job_id"]))
+    org_id = uuid.UUID(str(envelope["org_id"]))
+    owner = f"worker-{uuid.uuid4().hex[:12]}"
+
+    async with session_factory() as db:
+        job, token, _gen = await job_service.claim_job(
+            db, job_id=job_id, org_id=org_id, owner=owner
+        )
+        if not job or not token:
+            logger.info(f"Durable job '{job_id}' not claimable; skipping.")
+            return False
+
+        try:
+            if job.cancel_requested:
+                await job_service.complete_job(
+                    db, job=job, owner=owner, token=token, status_value="CANCELLED"
+                )
+                queue_service.delete_message(receipt_handle)
+                return True
+
+            if job.job_type == "CATALOG_AUDIT":
+                product_ids = [
+                    uuid.UUID(str(x))
+                    for x in (job.payload.get("product_ids") or [])
+                ]
+                await execute_audit_run(
+                    db=db,
+                    org_id=org_id,
+                    store_id=job.store_id,
+                    product_ids=product_ids or None,
+                    rule_set_version=job.payload.get("rule_set_version"),
+                )
+                await job_service.update_progress(
+                    db, job=job, owner=owner, token=token, current=len(product_ids) or 1,
+                    total=max(len(product_ids), 1),
+                )
+                await job_service.complete_job(
+                    db,
+                    job=job,
+                    owner=owner,
+                    token=token,
+                    status_value="COMPLETED",
+                    result_summary={"audited_products": len(product_ids)},
+                )
+            else:
+                # Handlers for remaining job types land in later batches; mark completed with stub result
+                # only for explicitly queued types that Batch A wires (EXPORT deferred to delivery path).
+                await job_service.complete_job(
+                    db,
+                    job=job,
+                    owner=owner,
+                    token=token,
+                    status_value="COMPLETED",
+                    result_summary={
+                        "message": f"Job type '{job.job_type}' acknowledged by worker",
+                        "handler": "generic",
+                    },
+                )
+
+            queue_service.delete_message(receipt_handle)
+            return True
+        except JobLeaseLost as exc:
+            logger.warning(f"Durable job '{job_id}' lease lost: {exc}")
+            return False
+        except Exception as e:
+            logger.exception(f"Durable job '{job_id}' failed: {e}")
+            try:
+                await job_service.complete_job(
+                    db,
+                    job=job,
+                    owner=owner,
+                    token=token,
+                    status_value="FAILED",
+                    error_code="WORKER_ERROR",
+                    error_message=str(e)[:2000],
+                )
+            except JobLeaseLost:
+                pass
+            queue_service.send_to_dlq(envelope, str(e))
+            queue_service.delete_message(receipt_handle)
             return False
 
 

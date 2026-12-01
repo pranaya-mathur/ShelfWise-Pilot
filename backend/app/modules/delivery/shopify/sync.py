@@ -96,13 +96,33 @@ class ShopifySyncEngine:
                 db.add(v1)
                 await db.flush()
                 product.current_version_id = v1.id
+                product.brand = snapshot.get("brand")
+                product.data_source = "shopify"
+                from datetime import datetime, timezone
+                product.last_synced_at = datetime.now(timezone.utc)
                 new_products += 1
+                from app.modules.catalog.product_workspace import upsert_variants_from_snapshot
+
+                await upsert_variants_from_snapshot(
+                    db,
+                    org_id=store.org_id,
+                    product=product,
+                    variants_data=snapshot.get("variants") or [],
+                )
 
             else:
                 # Existing product: check checksum of latest version
                 latest_ver = sorted(product.versions, key=lambda v: v.version_seq, reverse=True)[0]
                 if latest_ver.checksum == canonical_hash:
                     unchanged_count += 1
+                    from app.modules.catalog.product_workspace import upsert_variants_from_snapshot
+
+                    await upsert_variants_from_snapshot(
+                        db,
+                        org_id=store.org_id,
+                        product=product,
+                        variants_data=snapshot.get("variants") or [],
+                    )
                 else:
                     # New version: merchant edited product on Shopify
                     new_seq = latest_ver.version_seq + 1
@@ -118,11 +138,26 @@ class ShopifySyncEngine:
                     product.current_version_id = next_ver.id
                     product.category = category
                     product.sku = sku
+                    product.brand = snapshot.get("brand")
+                    product.data_source = "shopify"
+                    from datetime import datetime, timezone
+                    product.last_synced_at = datetime.now(timezone.utc)
                     updated_products += 1
+                    from app.modules.catalog.product_workspace import upsert_variants_from_snapshot
 
-        # 2. Advance store sync cursor
+                    await upsert_variants_from_snapshot(
+                        db,
+                        org_id=store.org_id,
+                        product=product,
+                        variants_data=snapshot.get("variants") or [],
+                    )
+
+        # 2. Advance store sync cursor (complete pagination lifecycle when hasNextPage)
         if page_info and page_info.get("endCursor"):
             store.sync_cursor = page_info.get("endCursor")
+        if page_info and not page_info.get("hasNextPage"):
+            # Full page consumed — leave cursor for incremental; mark complete in payload consumers
+            pass
 
         await db.commit()
 
@@ -165,14 +200,44 @@ class ShopifySyncEngine:
         vendor = node.get("vendor", "").strip()
         product_type = node.get("productType", "").strip()
 
-        # Variant extraction (first variant)
+        # SW-019: extract ALL variants (not first-only)
         sku = ""
-        price = "0.00"
+        price = None
+        variants_list: List[Dict[str, Any]] = []
         variants_edges = node.get("variants", {}).get("edges", [])
-        if variants_edges:
-            first_var = variants_edges[0].get("node", {})
-            sku = first_var.get("sku", "").strip()
-            price = str(first_var.get("price", "0.00"))
+        for edge in variants_edges:
+            var = edge.get("node", {}) or {}
+            selected = var.get("selectedOptions") or []
+            option_values = {
+                str(o.get("name")): str(o.get("value"))
+                for o in selected
+                if o.get("name") is not None
+            }
+            variants_list.append(
+                {
+                    "external_variant_id": var.get("id"),
+                    "sku": (var.get("sku") or "").strip() or None,
+                    "barcode": var.get("barcode"),
+                    "title": var.get("title"),
+                    "price": str(var["price"]) if var.get("price") is not None else None,
+                    "compare_at_price": str(var["compareAtPrice"])
+                    if var.get("compareAtPrice") is not None
+                    else None,
+                    "option_values": option_values,
+                    "availability": "available"
+                    if var.get("availableForSale") is True
+                    else ("unavailable" if var.get("availableForSale") is False else None),
+                    "inventory_quantity": var.get("inventoryQuantity")
+                    if "inventoryQuantity" in var
+                    else None,
+                    "image_url": (var.get("image") or {}).get("url")
+                    if isinstance(var.get("image"), dict)
+                    else None,
+                }
+            )
+        if variants_list:
+            sku = (variants_list[0].get("sku") or "") or ""
+            price = variants_list[0].get("price")
 
         # Image extraction
         images = []
@@ -191,6 +256,8 @@ class ShopifySyncEngine:
             "price": price,
             "images": images,
             "external_id": node.get("id"),
+            "variants": variants_list,
+            "tags": node.get("tags") or [],
         }
         return snapshot
 

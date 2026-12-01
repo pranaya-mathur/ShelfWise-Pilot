@@ -11,6 +11,8 @@ import {
   ShieldCheck,
   X,
   Sparkles,
+  Package,
+  ListTodo,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -60,15 +62,29 @@ export default function Sidebar({
       highlightBadge: false,
     },
     {
+      id: "catalog",
+      label: "Product Catalog",
+      icon: Package,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
       id: "upload",
-      label: "Import Products",
+      label: "Data Sources",
       icon: UploadCloud,
       badge: "URL / CSV",
       highlightBadge: false,
     },
     {
+      id: "jobs",
+      label: "Job Center",
+      icon: ListTodo,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
       id: "audit",
-      label: "Catalog Issues",
+      label: "Catalog Audit",
       icon: FileCheck2,
       badge: null,
       highlightBadge: false,

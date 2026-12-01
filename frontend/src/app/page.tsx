@@ -12,6 +12,8 @@ import ExportModal from "@/components/ExportModal";
 import ImportModal from "@/components/ImportModal";
 import ShopifyConnectCard from "@/components/ShopifyConnectCard";
 import PilotReadinessCard from "@/components/PilotReadinessCard";
+import ProductCatalog from "@/components/ProductCatalog";
+import JobCenter from "@/components/JobCenter";
 import {
   ArrowRight,
   Play,
@@ -183,14 +185,24 @@ export default function Home() {
           title: "Catalog Overview",
           desc: "High-level summary of your product catalog quality, health, and optimization progress.",
         };
+      case "catalog":
+        return {
+          title: "Product Catalog",
+          desc: "Browse, search, and inspect products, variants, scores, and version history.",
+        };
       case "upload":
         return {
-          title: "Import Products",
-          desc: "Upload product catalogs via CSV or Excel spreadsheets for automatic quality scanning.",
+          title: "Data Sources",
+          desc: "Connect CSV, URL, sitemap, collection, and Shopify sources for catalog acquisition.",
+        };
+      case "jobs":
+        return {
+          title: "Job Center",
+          desc: "Track durable asynchronous jobs, progress, cancellation, and recovery.",
         };
       case "audit":
         return {
-          title: "Catalog Issues",
+          title: "Catalog Audit",
           desc: "Review detected quality issues across product titles, descriptions, and specifications.",
         };
       case "review":
@@ -371,6 +383,9 @@ export default function Home() {
           </div>
 
           {/* TAB 1: DASHBOARD OVERVIEW */}
+          {activeTab === "catalog" && <ProductCatalog />}
+          {activeTab === "jobs" && <JobCenter />}
+
           {activeTab === "dashboard" && (
             <div className="space-y-6">
               {/* Pipeline Workflow Banner */}

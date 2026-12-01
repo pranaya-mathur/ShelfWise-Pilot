@@ -423,17 +423,55 @@ async def get_url_import_status(
 # Products Master Endpoints (Blueprint Section 09)
 # ==============================================================================
 
-@products_router.get("", response_model=List[ProductResponse])
+@products_router.get("")
 async def list_products(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
+    q: Optional[str] = Query(None, description="Search title/SKU/brand/external id"),
+    store_id: Optional[uuid.UUID] = None,
+    category: Optional[str] = None,
+    data_source: Optional[str] = None,
+    optimization_status: Optional[str] = None,
+    min_score: Optional[float] = None,
+    max_score: Optional[float] = None,
+    has_issues: Optional[bool] = None,
+    sort_by: str = Query("updated_at"),
+    sort_dir: str = Query("desc"),
+    workspace: bool = Query(False, description="Return SW-018 workspace payload with total"),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
     _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
-    List products in tenant catalog with their latest version snapshot.
+    List products in tenant catalog. Use workspace=true for search/filter/sort + total (SW-018).
     """
+    from app.modules.catalog.product_workspace import list_products_workspace, product_list_item
+
+    if workspace or any(
+        v is not None
+        for v in (q, store_id, category, data_source, optimization_status, min_score, max_score, has_issues)
+    ):
+        products, total = await list_products_workspace(
+            db,
+            org_id=org_id,
+            q=q,
+            store_id=store_id,
+            category=category,
+            data_source=data_source,
+            optimization_status=optimization_status,
+            min_score=min_score,
+            max_score=max_score,
+            has_issues=has_issues,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            limit=limit,
+            offset=offset,
+        )
+        items = [product_list_item(p) for p in products]
+        if workspace:
+            return {"items": items, "total": total, "limit": limit, "offset": offset}
+        return items
+
     stmt = (
         select(Product)
         .options(selectinload(Product.versions))
@@ -460,6 +498,70 @@ async def list_products(
             )
         )
     return output
+
+
+@products_router.get("/{product_id}/detail")
+async def get_product_workspace_detail(
+    product_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
+    """SW-018 product detail: versions, variants, issues, suggestions, publish history."""
+    from app.modules.catalog.product_workspace import get_product_detail
+
+    return await get_product_detail(db, org_id=org_id, product_id=product_id)
+
+
+@products_router.post("/{product_id}/edits", status_code=status.HTTP_201_CREATED)
+async def create_product_manual_edit(
+    product_id: uuid.UUID,
+    body: Dict[str, Any],
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    auth=Depends(require_permission(Permission.CATALOG_WRITE)),
+):
+    """Create a new immutable product version from merchant edits (SW-018)."""
+    from app.modules.catalog.product_workspace import create_manual_product_version
+
+    version = await create_manual_product_version(
+        db,
+        org_id=org_id,
+        product_id=product_id,
+        patch=body.get("patch") or body,
+        actor_id=str(auth.user.id) if auth else "soft-tenancy-local",
+    )
+    return {
+        "product_id": product_id,
+        "version_id": version.id,
+        "version_seq": version.version_seq,
+        "checksum": version.checksum,
+    }
+
+
+@products_router.post("/bulk/audit", status_code=status.HTTP_202_ACCEPTED)
+async def bulk_audit_products(
+    body: Dict[str, Any],
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    auth=Depends(require_permission(Permission.AUDIT_RUN)),
+):
+    """Enqueue durable CATALOG_AUDIT job for selected products (SW-018 / SW-030)."""
+    from app.modules.jobs import service as job_service
+
+    product_ids = body.get("product_ids") or []
+    if not product_ids:
+        raise HTTPException(status_code=400, detail="product_ids required")
+    job = await job_service.create_job(
+        db,
+        org_id=org_id,
+        job_type="CATALOG_AUDIT",
+        payload={"product_ids": [str(x) for x in product_ids], "rule_set_version": body.get("rule_set_version")},
+        progress_total=len(product_ids),
+        created_by=str(auth.user.id) if auth else "soft-tenancy-local",
+        items=[{"key": str(pid), "product_id": str(pid)} for pid in product_ids],
+    )
+    return {"job_id": job.id, "status": job.status, "job_type": job.job_type}
 
 
 @products_router.get("/{product_id}", response_model=ProductResponse)

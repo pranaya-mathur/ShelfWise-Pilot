@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import String, Integer, ForeignKey, JSON, Uuid, DateTime, UniqueConstraint
+from sqlalchemy import String, Integer, ForeignKey, JSON, Uuid, DateTime, UniqueConstraint, Boolean, Float
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base, TimestampMixin
@@ -142,6 +142,19 @@ class Product(Base, TimestampMixin):
     category: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     current_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid, nullable=True)
 
+    # SW-018 denormalized workspace fields (updated by audit / sync; never fabricated)
+    brand: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    data_source: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    optimization_status: Mapped[str] = mapped_column(
+        String(50), nullable=False, default="NONE", server_default="NONE"
+    )
+    latest_quality_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    latest_issue_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_audited_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    primary_image_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
+    archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+
     # Relationships
     store: Mapped[Optional["Store"]] = relationship("Store", back_populates="products")
     versions: Mapped[List["ProductVersion"]] = relationship(
@@ -150,9 +163,70 @@ class Product(Base, TimestampMixin):
         cascade="all, delete-orphan",
         order_by="desc(ProductVersion.version_seq)",
     )
+    variants: Mapped[List["ProductVariant"]] = relationship(
+        "ProductVariant",
+        back_populates="product",
+        cascade="all, delete-orphan",
+        order_by="ProductVariant.position",
+    )
 
     def __repr__(self) -> str:
         return f"<Product id={self.id} sku='{self.sku}' category='{self.category}'>"
+
+
+class ProductVariant(Base, TimestampMixin):
+    """
+    Variant-level product intelligence (SW-019).
+    Missing inventory/availability is stored as NULL — never coerced to zero/out-of-stock.
+    """
+
+    __tablename__ = "product_variants"
+    __table_args__ = (
+        UniqueConstraint("product_id", "sku", name="uq_variants_product_sku"),
+        UniqueConstraint(
+            "store_id",
+            "external_variant_id",
+            name="uq_variants_store_external_id",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    org_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("products.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    store_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        Uuid, ForeignKey("stores.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    external_variant_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    sku: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
+    barcode: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    title: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    option_values: Mapped[Dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    size: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    color: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    material: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    price: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    compare_at_price: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    currency: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    availability: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    inventory_quantity: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    image_url: Mapped[Optional[str]] = mapped_column(String(2048), nullable=True)
+    attributes: Mapped[Dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    source_refs: Mapped[Dict[str, Any]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=False, default=dict
+    )
+    checksum: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    version_seq: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+
+    product: Mapped["Product"] = relationship("Product", back_populates="variants")
 
 
 class ProductVersion(Base, TimestampMixin):

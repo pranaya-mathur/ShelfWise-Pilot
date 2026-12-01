@@ -847,3 +847,88 @@ export async function fetchSystemReadiness(): Promise<SystemReadinessResponse> {
 export async function fetchObservabilityStats(): Promise<ObservabilityStatsResponse> {
   return request<ObservabilityStatsResponse>("/observability/stats");
 }
+
+// ---------------------------------------------------------------------------
+// Commercial MVP — Product workspace & durable jobs (SW-018 / SW-030)
+// ---------------------------------------------------------------------------
+
+export interface ProductWorkspaceItem {
+  id: string;
+  sku: string;
+  title?: string;
+  brand?: string;
+  category?: string;
+  quality_score?: number | null;
+  issue_count?: number;
+  variant_count?: number;
+  optimization_status?: string;
+  data_source?: string;
+}
+
+export async function getProductsWorkspace(params: {
+  q?: string;
+  limit?: number;
+  offset?: number;
+  store_id?: string;
+  category?: string;
+}): Promise<{ items: ProductWorkspaceItem[]; total: number; limit: number; offset: number }> {
+  const sp = new URLSearchParams({ workspace: "true" });
+  if (params.q) sp.set("q", params.q);
+  if (params.limit != null) sp.set("limit", String(params.limit));
+  if (params.offset != null) sp.set("offset", String(params.offset));
+  if (params.store_id) sp.set("store_id", params.store_id);
+  if (params.category) sp.set("category", params.category);
+  return request(`/products?${sp.toString()}`);
+}
+
+export async function getProductDetail(productId: string): Promise<Record<string, unknown>> {
+  return request(`/products/${productId}/detail`);
+}
+
+export async function bulkAuditProducts(productIds: string[]): Promise<{ job_id: string; status: string }> {
+  return request("/products/bulk/audit", {
+    method: "POST",
+    body: JSON.stringify({ product_ids: productIds }),
+  });
+}
+
+export interface DurableJob {
+  id: string;
+  job_type: string;
+  status: string;
+  progress_current: number;
+  progress_total: number;
+  error_message?: string | null;
+  created_at: string;
+}
+
+export async function listDurableJobs(params?: {
+  status?: string;
+  job_type?: string;
+}): Promise<DurableJob[]> {
+  const sp = new URLSearchParams();
+  if (params?.status) sp.set("status", params.status);
+  if (params?.job_type) sp.set("job_type", params.job_type);
+  const q = sp.toString();
+  return request(`/jobs${q ? `?${q}` : ""}`);
+}
+
+export async function cancelDurableJob(jobId: string): Promise<DurableJob> {
+  return request(`/jobs/${jobId}/cancel`, { method: "POST" });
+}
+
+export async function getDurableJobProgress(
+  jobId: string
+): Promise<{ percent: number; status: string; progress_current: number; progress_total: number }> {
+  return request(`/jobs/${jobId}/progress`);
+}
+
+/** Convenience namespace used by newer commercial MVP components. */
+export const api = {
+  getProductsWorkspace,
+  getProductDetail,
+  bulkAuditProducts,
+  listDurableJobs,
+  cancelDurableJob,
+  getDurableJobProgress,
+};
