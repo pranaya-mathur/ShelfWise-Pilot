@@ -88,10 +88,21 @@ async def mcp_post(
     origin: Optional[str] = Header(default=None, alias="Origin"),
     mcp_session_id: Optional[str] = Header(default=None, alias="Mcp-Session-Id"),
     mcp_protocol_version: Optional[str] = Header(default=None, alias="MCP-Protocol-Version"),
+    accept: Optional[str] = Header(default=None, alias="Accept"),
     db: AsyncSession = Depends(get_async_db),
 ):
     if not _origin_allowed(origin):
         return JSONResponse({"error": "Origin not allowed"}, status_code=403)
+
+    # Spec clients advertise both application/json and text/event-stream.
+    # We serve application/json Streamable HTTP; reject clearly incompatible Accept values.
+    if accept:
+        accept_l = accept.lower()
+        if "application/json" not in accept_l and "text/event-stream" not in accept_l and "*/*" not in accept_l:
+            return JSONResponse(
+                {"error": "Accept must include application/json and/or text/event-stream"},
+                status_code=406,
+            )
 
     try:
         body = await request.json()

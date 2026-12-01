@@ -40,6 +40,7 @@ def envelope(
     text = json.dumps({k: v for k, v in payload.items() if k != "data" or data is not None}, default=str)[:8000]
     return {
         "content": [{"type": "text", "text": text}],
-        "isError": status in ("error", "forbidden", "unavailable"),
+        # Unavailable is an honest empty/limited result, not a tool execution failure.
+        "isError": status in ("error", "forbidden"),
         "structuredContent": payload,
     }

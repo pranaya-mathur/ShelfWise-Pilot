@@ -119,7 +119,7 @@ async def test_protocol_init_tools_token_rejection_tenant_isolation():
                 "method": "tools/call",
                 "params": {
                     "name": "discover_website_catalog",
-                    "arguments": {"url": "https://b.example/shop"},
+                    "arguments": {"url": "https://example.com/shop"},
                 },
             },
             headers={"Authorization": f"Bearer {b_token}"},

@@ -10,6 +10,7 @@ from app.modules.mcp.context import McpAuthContext
 from app.modules.mcp import tools as tool_reg
 
 PROTOCOL_VERSION = "2025-06-18"
+SUPPORTED_PROTOCOL_VERSIONS = frozenset({"2025-06-18", "2025-03-26", "2024-11-05"})
 SERVER_INFO = {"name": "shelfwise-mcp", "title": "ShelfWise MCP", "version": "0.4.0"}
 
 
@@ -47,7 +48,8 @@ async def handle_message(
     if method == "initialize":
         new_session = session_id or secrets.token_urlsafe(24)
         client_version = (params or {}).get("protocolVersion") or PROTOCOL_VERSION
-        version = PROTOCOL_VERSION if client_version else PROTOCOL_VERSION
+        # Echo a mutually supported version; otherwise advertise the server's current version.
+        version = client_version if client_version in SUPPORTED_PROTOCOL_VERSIONS else PROTOCOL_VERSION
         result = {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
