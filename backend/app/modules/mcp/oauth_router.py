@@ -108,28 +108,65 @@ def _render_authorize_page(
         )
 
     return f"""<!DOCTYPE html>
-<html><head><meta charset="utf-8"/><title>ShelfWise MCP Authorize</title></head>
-<body style="font-family:system-ui;max-width:480px;margin:2rem auto;padding:0 1rem">
-  <h1>Authorize Claude connector</h1>
-  <p>Application: <strong>{e(client_name)}</strong> (<code>{e(client_id)}</code>)</p>
-  <p>Requested access scopes:</p>
-  <ul>{scope_list}</ul>
-  <form method="post" action="/oauth/authorize">
-    <input type="hidden" name="response_type" value="code"/>
-    <input type="hidden" name="client_id" value="{e(client_id)}"/>
-    <input type="hidden" name="redirect_uri" value="{e(redirect_uri)}"/>
-    <input type="hidden" name="scope" value="{e(scope)}"/>
-    <input type="hidden" name="state" value="{e(state or '')}"/>
-    <input type="hidden" name="code_challenge" value="{e(code_challenge)}"/>
-    <input type="hidden" name="code_challenge_method" value="S256"/>
-    <input type="hidden" name="resource" value="{e(resource)}"/>
-    <input type="hidden" name="csrf_token" value="{e(csrf_token)}"/>
-    <label>Email<br/><input name="email" type="email" required style="width:100%"/></label><br/><br/>
-    <label>Password<br/><input name="password" type="password" required style="width:100%"/></label><br/><br/>
-    {org_fields}
-    <button type="submit" name="decision" value="approve">Approve</button>
-    <button type="submit" name="decision" value="deny">Deny</button>
-  </form>
+<html lang="en"><head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>ShelfWise — Authorize Claude</title>
+<style>
+  :root {{ color-scheme: light dark; }}
+  body {{ margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif;
+    background: #0b1220; color: #e2e8f0; min-height: 100vh; }}
+  .wrap {{ max-width: 440px; margin: 0 auto; padding: 2.5rem 1.25rem; }}
+  .brand {{ font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase;
+    color: #34d399; font-weight: 700; margin-bottom: 0.5rem; }}
+  h1 {{ font-size: 1.35rem; margin: 0 0 0.75rem; color: #f8fafc; }}
+  .card {{ background: #111827; border: 1px solid #1f2937; border-radius: 12px;
+    padding: 1.25rem; box-shadow: 0 10px 30px rgba(0,0,0,0.35); }}
+  p, li {{ font-size: 0.875rem; line-height: 1.45; color: #cbd5e1; }}
+  code {{ font-size: 0.75rem; background: #0b1220; padding: 0.1rem 0.35rem; border-radius: 4px; }}
+  ul {{ padding-left: 1.1rem; margin: 0.5rem 0 1rem; }}
+  label {{ display:block; font-size: 0.8rem; color: #94a3b8; margin-bottom: 0.85rem; }}
+  input, select {{ width: 100%; margin-top: 0.35rem; box-sizing: border-box;
+    background: #0b1220; border: 1px solid #334155; color: #f1f5f9;
+    border-radius: 8px; padding: 0.55rem 0.65rem; font-size: 0.875rem; }}
+  .actions {{ display:flex; gap: 0.6rem; margin-top: 1rem; }}
+  button {{ flex:1; border-radius: 8px; padding: 0.65rem 0.75rem; font-weight: 600;
+    font-size: 0.875rem; cursor: pointer; border: 1px solid transparent; }}
+  button[value="approve"] {{ background: #059669; color: white; }}
+  button[value="deny"] {{ background: transparent; color: #cbd5e1; border-color: #334155; }}
+  .note {{ font-size: 0.75rem; color: #64748b; margin-top: 1rem; }}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="brand">ShelfWise</div>
+    <h1>Authorize Claude connector</h1>
+    <div class="card">
+      <p>Application: <strong>{e(client_name)}</strong></p>
+      <p>Client ID: <code>{e(client_id)}</code></p>
+      <p>Requested access scopes:</p>
+      <ul>{scope_list}</ul>
+      <form method="post" action="/oauth/authorize">
+        <input type="hidden" name="response_type" value="code"/>
+        <input type="hidden" name="client_id" value="{e(client_id)}"/>
+        <input type="hidden" name="redirect_uri" value="{e(redirect_uri)}"/>
+        <input type="hidden" name="scope" value="{e(scope)}"/>
+        <input type="hidden" name="state" value="{e(state or '')}"/>
+        <input type="hidden" name="code_challenge" value="{e(code_challenge)}"/>
+        <input type="hidden" name="code_challenge_method" value="S256"/>
+        <input type="hidden" name="resource" value="{e(resource)}"/>
+        <input type="hidden" name="csrf_token" value="{e(csrf_token)}"/>
+        <label>Email<input name="email" type="email" autocomplete="username" required/></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required/></label>
+        {org_fields}
+        <div class="actions">
+          <button type="submit" name="decision" value="approve">Approve</button>
+          <button type="submit" name="decision" value="deny">Deny</button>
+        </div>
+      </form>
+      <p class="note">Publishing and rollback are never granted through this connector. You can revoke access from ShelfWise at any time.</p>
+    </div>
+  </div>
 </body></html>"""
 
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, JSON, String, Text, Uuid
@@ -23,7 +23,22 @@ DEFAULT_WEIGHTS = {
 }
 
 
-class OpportunityScoringConfig(Base, TimestampMixin):
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class _OpportunityUpdatedAtMixin:
+    """Postgres opportunity tables require updated_at; TimestampMixin only maps created_at."""
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utc_now,
+        onupdate=_utc_now,
+    )
+
+
+class OpportunityScoringConfig(Base, TimestampMixin, _OpportunityUpdatedAtMixin):
     __tablename__ = "opportunity_scoring_configs"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -57,7 +72,7 @@ class Opportunity(Base, TimestampMixin):
     computed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class OpportunityRecommendation(Base, TimestampMixin):
+class OpportunityRecommendation(Base, TimestampMixin, _OpportunityUpdatedAtMixin):
     __tablename__ = "opportunity_recommendations"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)

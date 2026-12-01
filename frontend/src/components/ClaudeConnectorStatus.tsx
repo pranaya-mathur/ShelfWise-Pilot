@@ -3,10 +3,21 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "@/lib/api";
 
-/** Minimal connector / OAuth / MCP status panel (SW-063) — no workspace redesign. */
+/** Connector / OAuth / MCP status panel for Settings — product-facing, no secrets. */
 export default function ClaudeConnectorStatus() {
   const [inventory, setInventory] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  // MCP/OAuth live on the API origin (not the Next UI origin).
+  const apiBase =
+    typeof window !== "undefined"
+      ? process.env.NEXT_PUBLIC_API_PUBLIC_URL || "http://127.0.0.1:8000"
+      : "http://127.0.0.1:8000";
+
+  const mcpUrl = `${apiBase.replace(/\/$/, "")}/mcp`;
+  const oauthMeta = `${apiBase.replace(/\/$/, "")}/.well-known/oauth-authorization-server`;
+  const resourceMeta = `${apiBase.replace(/\/$/, "")}/.well-known/oauth-protected-resource`;
 
   const load = useCallback(async () => {
     setError(null);
@@ -21,15 +32,27 @@ export default function ClaudeConnectorStatus() {
     void load();
   }, [load]);
 
+  const copy = async (label: string, value: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(label);
+      setTimeout(() => setCopied(null), 1500);
+    } catch {
+      setError("Clipboard copy failed — select the value manually.");
+    }
+  };
+
   const items = inventory?.items || [];
+  const mcpItem = items.find((r: any) => /mcp|claude/i.test(String(r.name || "")));
 
   return (
-    <div className="space-y-3" data-testid="claude-connector-status">
+    <div className="space-y-4" data-testid="claude-connector-status">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Claude MCP connector</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-            Sanitized integration status and deep links for OAuth / MCP. Publish remains out of band.
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-2xl">
+            Connect Claude to this ShelfWise workspace with OAuth. Tools can read catalog intelligence and queue
+            governed drafts — they cannot publish or bypass human review.
           </p>
         </div>
         <button
@@ -37,8 +60,28 @@ export default function ClaudeConnectorStatus() {
           onClick={() => void load()}
           className="text-xs px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
         >
-          Refresh
+          Refresh status
         </button>
+      </div>
+
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-3 space-y-2">
+        <p className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Connection</p>
+        <p className="text-xs text-slate-700 dark:text-slate-200">
+          Status:{" "}
+          <span className="font-semibold">
+            {mcpItem?.configuration_status ||
+              (error ? "Unavailable" : inventory ? "Ready for private install" : "Checking…")}
+          </span>
+        </p>
+        {mcpItem?.blocker && (
+          <p className="text-xs text-amber-700 dark:text-amber-300" role="status">
+            Blocker: {mcpItem.blocker}
+          </p>
+        )}
+        <p className="text-[11px] text-slate-500">
+          Public HTTPS MCP URL is required for Claude-hosted installation. Local development uses the API origin
+          below — replace with the owner-approved domain before private Claude install.
+        </p>
       </div>
 
       {error && (
@@ -47,18 +90,28 @@ export default function ClaudeConnectorStatus() {
         </p>
       )}
 
-      <div className="text-xs text-slate-600 dark:text-slate-300 space-y-1 font-mono">
-        <p>
-          MCP: <span className="text-slate-900 dark:text-white">POST /mcp</span>
-        </p>
-        <p>
-          OAuth metadata:{" "}
-          <span className="text-slate-900 dark:text-white">/.well-known/oauth-authorization-server</span>
-        </p>
-        <p>
-          Resource metadata:{" "}
-          <span className="text-slate-900 dark:text-white">/.well-known/oauth-protected-resource</span>
-        </p>
+      <div className="space-y-2">
+        {[
+          ["MCP endpoint", mcpUrl],
+          ["OAuth metadata", oauthMeta],
+          ["Protected resource", resourceMeta],
+        ].map(([label, value]) => (
+          <div
+            key={label}
+            className="flex flex-col sm:flex-row sm:items-center gap-2 rounded-md border border-slate-200 dark:border-slate-800 px-3 py-2"
+          >
+            <div className="min-w-[9rem] text-[11px] font-medium text-slate-500">{label}</div>
+            <code className="flex-1 text-[11px] break-all text-slate-800 dark:text-slate-100">{value}</code>
+            <button
+              type="button"
+              onClick={() => void copy(label, value)}
+              className="text-[11px] px-2 py-1 rounded border border-slate-200 dark:border-slate-700 shrink-0"
+              aria-label={`Copy ${label}`}
+            >
+              {copied === label ? "Copied" : "Copy"}
+            </button>
+          </div>
+        ))}
       </div>
 
       <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">

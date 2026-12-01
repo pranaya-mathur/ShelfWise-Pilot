@@ -42,6 +42,18 @@ export default function OverviewMetrics() {
         <Tile label="Evidence conflicts" value={m.knowledge.open_evidence_conflicts} />
         <Tile label="Last sync" value={m.sync ? m.sync.status : "—"} hint={m.sync ? new Date(m.sync.created_at).toLocaleString() : "No sync yet"} />
       </section>
+      {m.catalog.products === 0 && (
+        <div
+          className="p-3 rounded-lg border border-emerald-200 dark:border-emerald-800/50 bg-emerald-50/70 dark:bg-emerald-950/30 text-xs text-emerald-900 dark:text-emerald-100"
+          data-testid="overview-first-action"
+        >
+          <p className="font-semibold">First recommended action</p>
+          <p className="mt-1 text-emerald-800/90 dark:text-emerald-200/90">
+            Connect a data source or import a catalog (CSV / URL / Shopify), then run Catalog Audit. Intelligence
+            workspaces stay empty until real sources are connected — ShelfWise will not invent metrics.
+          </p>
+        </div>
+      )}
       <p className="text-[11px] text-slate-500" data-testid="overview-intel-links">
         Advanced intelligence: Competitor · Visual · Revenue · Opportunity workspaces are available in the sidebar.
         Metrics there stay empty until sources are connected — no fabricated numbers.

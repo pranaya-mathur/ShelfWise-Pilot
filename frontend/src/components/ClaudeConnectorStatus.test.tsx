@@ -25,7 +25,7 @@ describe("ClaudeConnectorStatus", () => {
   it("renders inventory rows and MCP deep links", async () => {
     render(<ClaudeConnectorStatus />);
     expect(screen.getByTestId("claude-connector-status")).toBeInTheDocument();
-    expect(screen.getByText(/POST \/mcp/)).toBeInTheDocument();
+    expect(screen.getByText(/MCP endpoint/i)).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.getByText("shopify_orders")).toBeInTheDocument();
     });

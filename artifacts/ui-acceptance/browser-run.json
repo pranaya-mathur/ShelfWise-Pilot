@@ -1,0 +1,139 @@
+{
+  "base": "http://127.0.0.1:3010",
+  "account": {
+    "email": "ui-accept-697da9ae@example.com",
+    "orgId": "4017635a-f30d-407f-9a83-881433a6c7a6",
+    "products": 4
+  },
+  "workspaceResults": [
+    {
+      "tab": "Overview",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Data Sources",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Product Catalog",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Catalog Audit",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "SEO Intelligence",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "AI Optimization",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Review",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Publishing",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Product Knowledge",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Brand Policies",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Monitoring",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Impact Analytics",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Integrations",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Settings",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Competitor Intelligence",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Visual Intelligence",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Revenue Intelligence",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Opportunity Intelligence",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Job Center",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    },
+    {
+      "tab": "Export & Reports",
+      "opened": true,
+      "blank": false,
+      "textSample": "STORE NAVIGATION Overview Product Catalog Data Sources URL / CSV Job Center Catalog Audit SEO Intelligence AI Optimization Product Knowledge Brand Policies Revi"
+    }
+  ],
+  "findings": [
+    {
+      "level": "info",
+      "msg": "Registered ui-accept-697da9ae@example.com; seed=201; products=4"
+    }
+  ],
+  "consoleErrors": [],
+  "failedRequests": [],
+  "screenshots": 25
+}

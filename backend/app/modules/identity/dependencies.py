@@ -161,7 +161,9 @@ async def get_default_org(
         except ValueError:
             pass
 
-    stmt = select(Organization).order_by(Organization.created_at.asc())
+    # Soft-tenancy fallback for local demos: pick the oldest org when many exist.
+    # scalar_one_or_none() 500s once more than one organization is present.
+    stmt = select(Organization).order_by(Organization.created_at.asc()).limit(1)
     result = await db.execute(stmt)
     org = result.scalar_one_or_none()
 
