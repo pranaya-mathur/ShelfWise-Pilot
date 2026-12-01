@@ -18,6 +18,7 @@ import app.modules.jobs.models  # noqa: F401  (durable_jobs, SW-030)
 import app.modules.acquisition.models  # noqa: F401  (discovery/sync, SW-016/017/020)
 import app.modules.knowledge.models  # noqa: F401  (evidence + brand policy, SW-025/026)
 import app.modules.monitoring.models  # noqa: F401  (monitoring + post-publish, SW-027/028)
+import app.modules.competitors.models  # noqa: F401  (competitor intel, SW-031–036)
 
 from app.modules.identity.router import router as workspace_router
 from app.modules.identity.auth_router import router as auth_router
@@ -33,6 +34,7 @@ from app.modules.delivery.shopify.router import router as shopify_router
 from app.modules.observability.router import router as observability_router
 from app.modules.jobs.router import router as jobs_router
 from app.modules.acquisition.router import discovery_router, sync_router
+from app.modules.competitors.router import router as competitors_router
 
 
 @asynccontextmanager
@@ -96,6 +98,7 @@ app.include_router(observability_router, prefix=settings.API_V1_STR)
 app.include_router(jobs_router, prefix=settings.API_V1_STR)
 app.include_router(discovery_router, prefix=settings.API_V1_STR)
 app.include_router(sync_router, prefix=settings.API_V1_STR)
+app.include_router(competitors_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/metrics", tags=["Observability"])
