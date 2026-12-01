@@ -5,7 +5,7 @@ Branch: `feature/shelfwise-claude-integration` (from `main` @ `de84d24`). Do not
 | Batch | SW | Status | Checkpoint |
 |---|---|---|---|
 | A | 051–054 | Done | `feat(claude): Batch A — live inventory + real commercial connectors` |
-| B | 055–056 | Pending | MCP transport + OAuth |
+| B | 055–056 | Done | `feat(claude): Batch B — MCP transport and OAuth` |
 | C | 057–059 | Pending | MCP tools, jobs, governance |
 | D | 060–061 | Pending | Skills + plugin package |
 | E | 062 | Pending | Protocol / Claude evidence |

@@ -107,6 +107,18 @@ class Settings(BaseSettings):
     SHOPIFY_ALLOW_MOCK: bool = True
     SHOPIFY_OAUTH_REDIRECT_URI: str = "http://127.0.0.1:8000/v1/stores/shopify/callback"
 
+    # 8. Claude MCP / OAuth AS (Phase 4) — production domain is owner-approved only
+    MCP_PUBLIC_BASE_URL: str = "http://127.0.0.1:8000"
+    MCP_PATH: str = "/mcp"
+    MCP_OAUTH_ISSUER: Optional[str] = None  # defaults to MCP_PUBLIC_BASE_URL
+    MCP_OAUTH_REDIRECT_ALLOWLIST: str = (
+        "https://claude.ai/api/mcp/auth_callback,"
+        "http://127.0.0.1/callback,"
+        "http://localhost/callback"
+    )
+    MCP_ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
+    MCP_REFRESH_TOKEN_EXPIRE_DAYS: int = 30
+
     @computed_field  # type: ignore[misc]
     @property
     def allow_ai_mock_fallback(self) -> bool:

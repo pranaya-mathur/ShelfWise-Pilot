@@ -22,6 +22,7 @@ import app.modules.competitors.models  # noqa: F401  (competitor intel, SW-031�
 import app.modules.visual.models  # noqa: F401  (visual intel, SW-037–042)
 import app.modules.commercial.models  # noqa: F401  (commercial intel, SW-043–047)
 import app.modules.opportunity.models  # noqa: F401  (opportunity intel, SW-048–050)
+import app.modules.mcp.models  # noqa: F401  (MCP OAuth AS, SW-055–056)
 
 from app.modules.identity.router import router as workspace_router
 from app.modules.identity.auth_router import router as auth_router
@@ -42,6 +43,8 @@ from app.modules.visual.router import router as visual_router
 from app.modules.commercial.router import router as commercial_router
 from app.modules.opportunity.router import router as opportunities_router
 from app.modules.integrations.router import router as integrations_router
+from app.modules.mcp.router import router as mcp_router
+from app.modules.mcp.oauth_router import router as mcp_oauth_router
 
 
 @asynccontextmanager
@@ -110,6 +113,9 @@ app.include_router(visual_router, prefix=settings.API_V1_STR)
 app.include_router(commercial_router, prefix=settings.API_V1_STR)
 app.include_router(opportunities_router, prefix=settings.API_V1_STR)
 app.include_router(integrations_router, prefix=settings.API_V1_STR)
+# MCP Streamable HTTP + OAuth AS (root paths — not under /v1)
+app.include_router(mcp_router)
+app.include_router(mcp_oauth_router)
 
 
 @app.get("/metrics", tags=["Observability"])
