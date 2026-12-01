@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "shelfwise": {
+      "type": "http",
+      "url": "https://<approved-shelfwise-domain>/mcp",
+      "note": "Replace with owner-approved HTTPS MCP URL. No secrets in this file. OAuth is negotiated by Claude against the ShelfWise authorization server."
+    }
+  }
+}

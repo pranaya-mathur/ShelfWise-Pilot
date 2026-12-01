@@ -1,0 +1,11 @@
+{
+  "name": "shelfwise-marketplace",
+  "description": "Private/internal marketplace entry for the ShelfWise Claude plugin (not publicly listed by this package).",
+  "plugins": [
+    {
+      "name": "shelfwise",
+      "source": "../shelfwise",
+      "description": "ShelfWise catalog intelligence MCP + Skills"
+    }
+  ]
+}

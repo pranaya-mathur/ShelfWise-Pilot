@@ -1,0 +1,13 @@
+{
+  "name": "shelfwise",
+  "version": "0.4.0",
+  "description": "ShelfWise catalog intelligence connector for Claude — governed MCP tools for audit, competitor/visual/commercial intel, and optimization drafts (no auto-publish).",
+  "author": {
+    "name": "ShelfWise",
+    "email": "support@example.com"
+  },
+  "homepage": "https://example.com/shelfwise",
+  "repository": "https://example.com/shelfwise-plugin",
+  "license": "Apache-2.0",
+  "keywords": ["ecommerce", "catalog", "seo", "mcp", "shopify"]
+}
