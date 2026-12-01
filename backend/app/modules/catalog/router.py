@@ -291,8 +291,15 @@ async def process_url_import_sync(
     """
     Direct synchronous execution of extraction and normalization for a queued batch.
     Used for immediate demo workflows and deterministic integration test suites.
+    force_claim steals any BackgroundTasks lease so items are not stranded (SW-004).
     """
-    await process_url_import_batch(db=db, org_id=org_id, import_id=import_id)
+    await process_url_import_batch(
+        db=db,
+        org_id=org_id,
+        import_id=import_id,
+        claim_owner="sync-process",
+        force_claim=True,
+    )
     job_details = await get_url_import_job_details(db=db, org_id=org_id, import_id=import_id)
     if not job_details:
         raise HTTPException(

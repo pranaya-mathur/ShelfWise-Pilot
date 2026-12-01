@@ -15,7 +15,17 @@ from app.modules.delivery.models import PublishEvent
 from app.modules.delivery.shopify.models import PublishJob
 from app.modules.delivery.shopify.crypto import encrypt_token, decrypt_token
 from app.modules.delivery.shopify.client import ShopifyClient, _parse_graphql_response
-from app.core.config import Settings
+from app.core.config import Settings, settings as app_settings
+
+
+@pytest.fixture(autouse=True)
+def _enable_shopify_mock(monkeypatch):
+    """Local contract tests require mock Shopify regardless of developer .env."""
+    monkeypatch.setattr(app_settings, "SHOPIFY_ALLOW_MOCK", True)
+    monkeypatch.setattr(app_settings, "ENVIRONMENT", "local")
+    # OAuth credentials in .env would otherwise take the pending_oauth path
+    monkeypatch.setattr(app_settings, "SHOPIFY_CLIENT_ID", None)
+    monkeypatch.setattr(app_settings, "SHOPIFY_CLIENT_SECRET", None)
 
 
 def test_token_encryption_and_decryption():

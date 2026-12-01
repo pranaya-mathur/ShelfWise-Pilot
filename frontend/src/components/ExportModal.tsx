@@ -16,6 +16,7 @@ import {
   ExportJobItem,
   triggerExport,
   fetchExports,
+  downloadExportFile,
   ReviewSummary,
 } from "@/lib/api";
 
@@ -35,13 +36,15 @@ export default function ExportModal({
   const [activeTab, setActiveTab] = useState<"CSV" | "PDF" | "HISTORY">("CSV");
   const [exporting, setExporting] = useState<boolean>(false);
   const [exportHistory, setExportHistory] = useState<ExportJobItem[]>([]);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   const loadHistory = async () => {
     try {
       const list = await fetchExports();
       setExportHistory(list || []);
-    } catch (e) {
-      // standby fallback
+      setHistoryError(null);
+    } catch (e: any) {
+      setHistoryError(e?.message || "Failed to load export history");
     }
   };
 
@@ -54,14 +57,12 @@ export default function ExportModal({
   if (!isOpen) return null;
 
   const handleExecuteExport = async (type: "CSV" | "PDF") => {
+    if (exporting) return;
     setExporting(true);
     try {
       const job = await triggerExport(type, latestAuditId);
       await loadHistory();
-
-      // Trigger browser file download directly
-      const downloadUrl = `http://127.0.0.1:8000/v1/exports/${job.id}/download`;
-      window.open(downloadUrl, "_blank");
+      await downloadExportFile(job.id);
     } catch (err: any) {
       alert(`Export failed: ${err.message}`);
     } finally {
@@ -225,7 +226,12 @@ export default function ExportModal({
 
           {activeTab === "HISTORY" && (
             <div className="space-y-2.5 max-h-72 overflow-y-auto">
-              {exportHistory.length === 0 ? (
+              {historyError && (
+                <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-xs text-rose-700 dark:text-rose-300">
+                  {historyError}
+                </div>
+              )}
+              {exportHistory.length === 0 && !historyError ? (
                 <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl space-y-1">
                   <Package className="w-6 h-6 mx-auto text-slate-400 mb-1" />
                   <p className="font-semibold text-slate-700 dark:text-slate-300">
@@ -254,15 +260,18 @@ export default function ExportModal({
                       </p>
                     </div>
 
-                    <a
-                      href={`http://127.0.0.1:8000/v1/exports/${item.id}/download`}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadExportFile(item.id).catch((err: any) =>
+                          alert(err?.message || "Download failed")
+                        )
+                      }
                       className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 flex items-center space-x-1.5 text-xs font-semibold transition-all shadow-sm shrink-0"
                     >
                       <Download className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span>Download</span>
-                    </a>
+                    </button>
                   </div>
                 ))
               )}

@@ -41,12 +41,17 @@ export default function Header({
   const [isDark, setIsDark] = useState<boolean>(true);
   const [authOpen, setAuthOpen] = useState(false);
 
+  const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
   const refreshWorkspace = () => {
     fetchWorkspace()
       .then((data) => {
         if (data) setWorkspace(data);
+        setWorkspaceError(null);
       })
-      .catch(() => {});
+      .catch((err: any) => {
+        setWorkspaceError(err?.message || "Workspace unavailable");
+      });
     setAuth(getAuthMeta());
   };
 
@@ -163,11 +168,16 @@ export default function Header({
                 }`}
               />
             </span>
-            <span className="text-slate-700 dark:text-slate-300 font-medium text-[11px]">
+            <span
+              className="text-slate-700 dark:text-slate-300 font-medium text-[11px]"
+              title={workspaceError || undefined}
+            >
               {apiOnline === null
                 ? "Connecting..."
                 : apiOnline
-                ? "System Ready"
+                ? workspaceError
+                  ? "API Ready (workspace issue)"
+                  : "System Ready"
                 : "Standby"}
             </span>
           </div>

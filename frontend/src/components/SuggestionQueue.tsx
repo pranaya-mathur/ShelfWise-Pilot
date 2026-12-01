@@ -114,6 +114,7 @@ export default function SuggestionQueue({
   const [filter, setFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [actingId, setActingId] = useState<string | null>(null);
+  const [bulkActing, setBulkActing] = useState(false);
 
   // Field selection per suggestion: { [suggestionId]: { title: boolean, description: boolean } }
   const [selectedFields, setSelectedFields] = useState<Record<string, Record<string, boolean>>>({});
@@ -219,6 +220,7 @@ export default function SuggestionQueue({
   };
 
   const handleApproveAllValidated = async () => {
+    if (bulkActing) return;
     const pendingIds = suggestions
       .filter((s) => s.status === "PENDING_REVIEW")
       .map((s) => s.id);
@@ -232,11 +234,14 @@ export default function SuggestionQueue({
       return;
     }
 
+    setBulkActing(true);
     try {
       await submitBulkDecision(pendingIds, "APPROVE");
       onRefreshData();
     } catch (err: any) {
       alert(`Batch approval failed: ${err.message}`);
+    } finally {
+      setBulkActing(false);
     }
   };
 
@@ -334,11 +339,16 @@ export default function SuggestionQueue({
           {reviewSummary && reviewSummary.pending_review > 0 && (
             <button
               onClick={handleApproveAllValidated}
-              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all"
+              disabled={bulkActing}
+              className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-50 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-700 dark:text-emerald-400 border border-emerald-300 dark:border-emerald-700 text-xs font-semibold flex items-center space-x-1.5 shadow-sm transition-all disabled:opacity-50"
               title="Approve all validated suggestions waiting in queue"
             >
               <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-              <span>Approve All ({reviewSummary.pending_review})</span>
+              <span>
+                {bulkActing
+                  ? "Approving…"
+                  : `Approve All (${reviewSummary.pending_review})`}
+              </span>
             </button>
           )}
 

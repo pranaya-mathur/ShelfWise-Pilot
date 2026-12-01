@@ -841,12 +841,16 @@ async def process_url_import_batch(
     org_id: uuid.UUID,
     import_id: uuid.UUID,
     claim_owner: Optional[str] = None,
+    force_claim: bool = False,
 ) -> CatalogImport:
     """
     Processes URL import items with atomic job claiming (SW-004).
 
     Concurrent callers: only one worker obtains the lease. Others return the
     current job state without reprocessing. Completed items are skipped on resume.
+
+    force_claim=True (sync /process endpoint / tests) steals an active lease so
+    BackgroundTasks + /process dual scheduling cannot strand QUEUED items.
     """
     from datetime import timedelta
     from sqlalchemy import or_, and_, update
@@ -856,30 +860,46 @@ async def process_url_import_batch(
     now = datetime.now(timezone.utc)
     lease_until = now + timedelta(seconds=URL_IMPORT_LEASE_SECONDS)
 
-    # Atomic claim: QUEUED, or PROCESSING with expired / missing lease
-    claim_stmt = (
-        update(CatalogImport)
-        .where(
-            CatalogImport.id == import_id,
-            CatalogImport.org_id == org_id,
-            or_(
-                CatalogImport.status == "QUEUED",
-                and_(
-                    CatalogImport.status == "PROCESSING",
-                    or_(
-                        CatalogImport.lease_expires_at.is_(None),
-                        CatalogImport.lease_expires_at < now,
+    if force_claim:
+        claim_stmt = (
+            update(CatalogImport)
+            .where(
+                CatalogImport.id == import_id,
+                CatalogImport.org_id == org_id,
+                CatalogImport.status.in_(["QUEUED", "PROCESSING"]),
+            )
+            .values(
+                status="PROCESSING",
+                claimed_at=now,
+                claim_owner=owner,
+                lease_expires_at=lease_until,
+            )
+        )
+    else:
+        # Atomic claim: QUEUED, or PROCESSING with expired / missing lease
+        claim_stmt = (
+            update(CatalogImport)
+            .where(
+                CatalogImport.id == import_id,
+                CatalogImport.org_id == org_id,
+                or_(
+                    CatalogImport.status == "QUEUED",
+                    and_(
+                        CatalogImport.status == "PROCESSING",
+                        or_(
+                            CatalogImport.lease_expires_at.is_(None),
+                            CatalogImport.lease_expires_at < now,
+                        ),
                     ),
                 ),
-            ),
+            )
+            .values(
+                status="PROCESSING",
+                claimed_at=now,
+                claim_owner=owner,
+                lease_expires_at=lease_until,
+            )
         )
-        .values(
-            status="PROCESSING",
-            claimed_at=now,
-            claim_owner=owner,
-            lease_expires_at=lease_until,
-        )
-    )
     claim_res = await db.execute(claim_stmt)
     await db.commit()
 

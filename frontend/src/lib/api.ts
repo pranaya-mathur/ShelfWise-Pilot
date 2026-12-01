@@ -580,6 +580,42 @@ export async function fetchExports(
   return request<ExportJobItem[]>(`/exports${qs}`);
 }
 
+/** Authenticated blob download (SW-013) — never open unauthenticated absolute backend URLs. */
+export async function downloadExportFile(exportId: string): Promise<void> {
+  const headers = new Headers();
+  const token = getAccessToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  const res = await fetch(`${API_BASE}/exports/${exportId}/download`, {
+    method: "GET",
+    headers,
+  });
+  if (!res.ok) {
+    if (res.status === 401 && token) clearAuth();
+    let detail = `Download failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(detail);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get("content-disposition") || "";
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || `shelfwise-export-${exportId}`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // ---------------------------------------------------------------------------
 // Shopify
 // ---------------------------------------------------------------------------

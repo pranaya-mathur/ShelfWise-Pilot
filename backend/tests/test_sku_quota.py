@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.core.config import settings as app_settings
 from app.core.database import Base, get_async_db
 from app.modules.identity.models import Organization
 from app.modules.identity.quotas import remaining_sku_slots
@@ -80,8 +81,12 @@ async def test_csv_import_respects_monthly_sku_quota():
 
 
 @pytest.mark.asyncio
-async def test_shopify_sync_reports_quota_skips():
+async def test_shopify_sync_reports_quota_skips(monkeypatch):
     """New Shopify SKUs beyond quota are counted as skipped_quota, not unchanged."""
+    monkeypatch.setattr(app_settings, "SHOPIFY_ALLOW_MOCK", True)
+    monkeypatch.setattr(app_settings, "ENVIRONMENT", "local")
+    monkeypatch.setattr(app_settings, "SHOPIFY_CLIENT_ID", None)
+    monkeypatch.setattr(app_settings, "SHOPIFY_CLIENT_SECRET", None)
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:",
         connect_args={"check_same_thread": False},

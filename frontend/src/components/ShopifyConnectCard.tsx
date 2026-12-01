@@ -42,7 +42,7 @@ interface ShopifyConnectCardProps {
 
 export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCardProps) {
   const [status, setStatus] = useState<ShopifyStoreStatusResponse | null>(null);
-  const [shopDomainInput, setShopDomainInput] = useState<string>("demo-acme-pilot.myshopify.com");
+  const [shopDomainInput, setShopDomainInput] = useState<string>("");
   const [adminTokenInput, setAdminTokenInput] = useState<string>("");
   const [connecting, setConnecting] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
@@ -52,6 +52,7 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
   const [publishingId, setPublishingId] = useState<string | null>(null);
   const [lastConflictError, setLastConflictError] = useState<string | null>(null);
   const [oauthHint, setOauthHint] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadData = async () => {
     try {
@@ -65,11 +66,21 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
         if (s.external_store_id) {
           setShopDomainInput(s.external_store_id);
         }
+      } else {
+        setStatus(null);
       }
       setApprovedChangesets(cs || []);
       setPublishJobs(jobs || []);
-    } catch (e) {
-      // API standby fallback
+      setLoadError(null);
+    } catch (e: any) {
+      // 404 = not connected is an honest empty state after SW-009
+      const msg = e?.message || "Failed to load Shopify connection status";
+      if (String(msg).toLowerCase().includes("no shopify store")) {
+        setStatus(null);
+        setLoadError(null);
+      } else {
+        setLoadError(msg);
+      }
     }
   };
 
@@ -144,6 +155,11 @@ export default function ShopifyConnectCard({ onSyncComplete }: ShopifyConnectCar
 
   return (
     <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-4 sm:p-6 shadow-sm space-y-6 transition-colors">
+      {loadError && (
+        <div className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-xs text-rose-700 dark:text-rose-300">
+          {loadError}
+        </div>
+      )}
       {/* 1. Header Banner & Store Connection Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
         <div className="flex items-center space-x-3">

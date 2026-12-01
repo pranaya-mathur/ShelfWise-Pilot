@@ -42,12 +42,12 @@ SAMPLE_HTML_JSONLD = """
 <!DOCTYPE html>
 <html>
 <head>
-    <title>AudioPro Elite Active Noise Cancelling Headphones</title>
+    <title>Great Product Best Quality Amazing Sound</title>
     <script type="application/ld+json">
     {
         "@context": "https://schema.org",
         "@type": "Product",
-        "name": "AudioPro Elite ANC Headphones",
+        "name": "Great Product Best Quality",
         "description": "Premium wireless audio with 40-hour battery life and custom noise cancellation.",
         "sku": "AUDIO-ELITE-01",
         "brand": {
