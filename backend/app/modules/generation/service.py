@@ -191,8 +191,13 @@ class GenerationService:
                 status="COMPLETED_NO_ELIGIBLE_PRODUCTS",
                 eligible_products_count=0,
                 generated_suggestions_count=0,
-                proposals_summary={"validated_pending_review": 0, "blocked": 0},
+                proposals_summary={
+                    "validated_pending_review": 0,
+                    "blocked": 0,
+                    "clarification_required": 0,
+                },
                 usage={"tokens_consumed": 0, "duration_seconds": 0.0, "approximate_cost_usd": 0.0},
+                suggestion_ids=[],
             )
 
         model_id = request.model_id
@@ -205,6 +210,7 @@ class GenerationService:
         total_cost = 0.0
         validated_count = 0
         blocked_count = 0
+        clarification_count = 0
         generated_suggestions: List[Suggestion] = []
 
         batch_job_id = uuid.uuid4()
@@ -274,6 +280,8 @@ class GenerationService:
 
             if validation_res["status"] == "PENDING_REVIEW":
                 validated_count += 1
+            elif validation_res["status"] == "CLARIFICATION_REQUIRED":
+                clarification_count += 1
             else:
                 blocked_count += 1
 
@@ -331,6 +339,8 @@ class GenerationService:
             db.add(usage_event)
 
         await db.commit()
+        for suggestion in generated_suggestions:
+            await db.refresh(suggestion)
 
         return BatchGenerationResult(
             status="COMPLETED",
@@ -339,12 +349,16 @@ class GenerationService:
             proposals_summary={
                 "validated_pending_review": validated_count,
                 "blocked": blocked_count,
+                "clarification_required": clarification_count,
             },
             usage={
                 "tokens_consumed": total_tokens,
                 "duration_seconds": round(total_duration, 4),
                 "approximate_cost_usd": round(total_cost, 6),
+                "provider": getattr(adapter, "provider_name", None) or adapter.__class__.__name__,
+                "model_id": adapter.model_id,
             },
+            suggestion_ids=[str(s.id) for s in generated_suggestions],
         )
 
     @classmethod

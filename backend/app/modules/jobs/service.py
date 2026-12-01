@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.idempotency import IdempotencyConflict, IdempotencyInProgress, begin as idem_begin, complete as idem_complete
-from app.core.queue import queue_service
+from app.core.queue import QueueDispatchError, queue_service
 from app.modules.jobs.models import JOB_STATUSES, JOB_TYPES, DurableJob, DurableJobItem
 
 LEASE_SECONDS = 300
@@ -115,16 +115,85 @@ async def create_job(
         )
 
     if enqueue:
-        queue_service.enqueue_import_job(
-            {
-                "org_id": str(org_id),
-                "correlation_id": idempotency_key or str(job.id),
-                "retry_count": 0,
-                "job_type": job_type,
-                "durable_job_id": str(job.id),
-            }
-        )
+        await _dispatch_job(db, job, idempotency_key=idempotency_key)
 
+    return job
+
+
+async def _dispatch_job(
+    db: AsyncSession,
+    job: DurableJob,
+    *,
+    idempotency_key: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Submit a persisted job to the configured queue. Persistence already succeeded."""
+    envelope = {
+        "org_id": str(job.org_id),
+        "correlation_id": idempotency_key or job.idempotency_key or str(job.id),
+        "retry_count": 0,
+        "job_type": job.job_type,
+        "durable_job_id": str(job.id),
+    }
+    try:
+        raw_meta = queue_service.enqueue_import_job(envelope)
+    except QueueDispatchError as exc:
+        job.error_code = "DISPATCH_FAILED"
+        job.error_message = str(exc)[:2000]
+        checkpoint = dict(job.checkpoint or {})
+        checkpoint["dispatch"] = {
+            "status": "failed",
+            "error": str(exc)[:500],
+            "at": datetime.now(timezone.utc).isoformat(),
+        }
+        job.checkpoint = checkpoint
+        # Remain QUEUED so redispatch can recover without re-creating the job.
+        if job.status not in TERMINAL:
+            job.status = "QUEUED"
+        await db.commit()
+        await db.refresh(job)
+        return {"dispatched": False, "error": str(exc)}
+
+    # Backward compatible with callers/mocks that still return a bare message id string.
+    if isinstance(raw_meta, dict):
+        meta = raw_meta
+    else:
+        meta = {"message_id": str(raw_meta), "transport": "legacy", "durable": True}
+
+    checkpoint = dict(job.checkpoint or {})
+    checkpoint["dispatch"] = {
+        "status": "submitted",
+        "transport": meta.get("transport"),
+        "durable": bool(meta.get("durable", True)),
+        "message_id": meta.get("message_id"),
+        "at": datetime.now(timezone.utc).isoformat(),
+    }
+    job.checkpoint = checkpoint
+    if job.error_code == "DISPATCH_FAILED":
+        job.error_code = None
+        job.error_message = None
+    if job.status == "CREATED":
+        job.status = "QUEUED"
+    await db.commit()
+    await db.refresh(job)
+    return {"dispatched": True, **meta}
+
+
+async def redispatch_job(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    job_id: uuid.UUID,
+) -> DurableJob:
+    """Recover a persisted QUEUED job whose prior queue submission failed."""
+    job = await get_job(db, org_id=org_id, job_id=job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Job not found")
+    if job.status not in ("CREATED", "QUEUED"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot redispatch job in status '{job.status}'",
+        )
+    await _dispatch_job(db, job, idempotency_key=job.idempotency_key)
     return job
 
 

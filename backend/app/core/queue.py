@@ -9,6 +9,10 @@ from app.core.config import settings
 logger = logging.getLogger("queue")
 
 
+class QueueDispatchError(RuntimeError):
+    """Raised when durable queue submission fails and local fallback is not allowed."""
+
+
 class QueueService:
     """
     Production-grade Amazon SQS client abstraction supporting AWS SQS,
@@ -33,17 +37,32 @@ class QueueService:
             self.sqs_client = None
             logger.info("QueueService running in Local Queue mode")
 
-    def enqueue_import_job(self, envelope: Dict[str, Any]) -> str:
+    def enqueue_import_job(
+        self,
+        envelope: Dict[str, Any],
+        *,
+        allow_local_fallback: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         """
-        Enqueue standard worker job envelope to catalog-import-queue.
+        Enqueue a worker job envelope.
+
+        Returns ``{"message_id", "transport", "durable"}``.
+        When SQS is configured, failures raise ``QueueDispatchError`` unless
+        ``allow_local_fallback=True`` (tests only). Silent fake-success is not allowed.
         """
         payload = json.dumps(envelope)
+        if allow_local_fallback is None:
+            # Local mode is intentional when AWS credentials are absent.
+            allow_local_fallback = self.use_mock or not self.sqs_client
 
         if self.use_mock or not self.sqs_client:
             msg_id = f"local_msg_{envelope.get('correlation_id', '0')}"
             self._local_import_queue.put({"ReceiptHandle": msg_id, "Body": payload})
-            logger.info(f"Enqueued local import job: {envelope.get('import_id')}")
-            return msg_id
+            logger.info(
+                "Enqueued local import job: %s",
+                envelope.get("durable_job_id") or envelope.get("import_id"),
+            )
+            return {"message_id": msg_id, "transport": "local", "durable": True}
 
         try:
             res = self.sqs_client.send_message(
@@ -54,13 +73,23 @@ class QueueService:
                     "CorrelationId": {"StringValue": envelope.get("correlation_id", ""), "DataType": "String"},
                 },
             )
-            return res.get("MessageId", "")
+            return {
+                "message_id": res.get("MessageId", ""),
+                "transport": "sqs",
+                "durable": True,
+            }
         except Exception as e:
-            logger.warning(f"SQS send_message failed or unreachable ({e}). Falling back to local queue.")
-            self.use_mock = True
-            msg_id = f"local_msg_{envelope.get('correlation_id', '0')}"
-            self._local_import_queue.put({"ReceiptHandle": msg_id, "Body": payload})
-            return msg_id
+            logger.error("SQS send_message failed: %s", e)
+            if allow_local_fallback:
+                msg_id = f"local_msg_{envelope.get('correlation_id', '0')}"
+                self._local_import_queue.put({"ReceiptHandle": msg_id, "Body": payload})
+                return {
+                    "message_id": msg_id,
+                    "transport": "local_fallback",
+                    "durable": False,
+                    "error": str(e)[:500],
+                }
+            raise QueueDispatchError(f"Queue submission failed: {e}") from e
 
     def poll_import_messages(self, max_messages: int = 1, wait_time_seconds: int = 20) -> List[Dict[str, Any]]:
         """

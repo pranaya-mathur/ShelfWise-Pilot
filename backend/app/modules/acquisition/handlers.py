@@ -34,7 +34,17 @@ async def _handle_sync_or_discovery(db: AsyncSession, job: DurableJob) -> JobOut
     discovery_id = _uuid(payload.get("discovery_id"))
     if discovery_id:
         session = await discovery_svc.run_discovery(db, org_id=job.org_id, discovery_id=discovery_id)
-        summary = {"discovery_id": str(session.id), "discovery_status": session.status, **(session.stats or {}).get("counts", {})}
+        counts = (session.stats or {}).get("counts", {}) if isinstance(session.stats, dict) else {}
+        summary = {
+            "discovery_id": str(session.id),
+            "discovery_session_id": str(session.id),
+            "discovery_status": session.status,
+            "candidate_counts": counts,
+            "preview_ref": f"/v1/acquisition/discoveries/{session.id}",
+            "application_link": f"/v1/acquisition/discoveries/{session.id}",
+            "auto_import": False,
+            **counts,
+        }
         if session.status == "PREVIEW_READY":
             return JobOutcome("COMPLETED", summary)
         return JobOutcome("FAILED", summary, session.error_code or "DISCOVERY_FAILED", session.error_message)

@@ -179,8 +179,8 @@ async def process_sqs_job(message: Dict[str, Any], session_factory) -> bool:
 async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, session_factory) -> bool:
     """SW-030: claim and execute a DurableJob by job_type."""
     from app.modules.jobs import service as job_service
+    from app.modules.jobs.handlers import get_handler
     from app.modules.jobs.service import LeaseLostError as JobLeaseLost
-    from app.modules.audit.service import execute_audit_run
 
     job_id = uuid.UUID(str(envelope["durable_job_id"]))
     org_id = uuid.UUID(str(envelope["org_id"]))
@@ -202,59 +202,44 @@ async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, ses
                 queue_service.delete_message(receipt_handle)
                 return True
 
-            if job.job_type == "CATALOG_AUDIT":
-                product_ids = [
-                    uuid.UUID(str(x))
-                    for x in (job.payload.get("product_ids") or [])
-                ]
-                await execute_audit_run(
-                    db=db,
-                    org_id=org_id,
-                    store_id=job.store_id,
-                    product_ids=product_ids or None,
-                    rule_set_version=job.payload.get("rule_set_version"),
-                )
-                await job_service.update_progress(
-                    db, job=job, owner=owner, token=token, current=len(product_ids) or 1,
-                    total=max(len(product_ids), 1),
-                )
+            handler = get_handler(job.job_type)
+            if handler is None:
+                # Unregistered job types must NOT be marked COMPLETED without work.
                 await job_service.complete_job(
                     db,
                     job=job,
                     owner=owner,
                     token=token,
-                    status_value="COMPLETED",
-                    result_summary={"audited_products": len(product_ids)},
+                    status_value="FAILED",
+                    error_code="UNSUPPORTED_HANDLER",
+                    error_message=(
+                        f"Job type '{job.job_type}' has no registered executable handler"
+                    ),
+                    result_summary={"handler": "none", "job_type": job.job_type},
                 )
-            else:
-                from app.modules.jobs.handlers import get_handler
+                queue_service.delete_message(receipt_handle)
+                return True
 
-                handler = get_handler(job.job_type)
-                if handler is not None:
-                    outcome = await handler(db, job)
-                    await job_service.complete_job(
-                        db,
-                        job=job,
-                        owner=owner,
-                        token=token,
-                        status_value=outcome.status,
-                        result_summary=outcome.summary,
-                        error_code=outcome.error_code,
-                        error_message=outcome.error_message,
-                    )
-                else:
-                    # Unregistered job types are acknowledged honestly (no fake work is recorded).
-                    await job_service.complete_job(
-                        db,
-                        job=job,
-                        owner=owner,
-                        token=token,
-                        status_value="COMPLETED",
-                        result_summary={
-                            "message": f"Job type '{job.job_type}' has no registered handler; acknowledged only",
-                            "handler": "none",
-                        },
-                    )
+            outcome = await handler(db, job)
+            progress_total = max(int(job.progress_total or 0), 1)
+            await job_service.update_progress(
+                db,
+                job=job,
+                owner=owner,
+                token=token,
+                current=progress_total,
+                total=progress_total,
+            )
+            await job_service.complete_job(
+                db,
+                job=job,
+                owner=owner,
+                token=token,
+                status_value=outcome.status,
+                result_summary=outcome.summary,
+                error_code=outcome.error_code,
+                error_message=outcome.error_message,
+            )
 
             queue_service.delete_message(receipt_handle)
             return True

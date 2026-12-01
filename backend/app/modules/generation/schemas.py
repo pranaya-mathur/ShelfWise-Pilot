@@ -138,6 +138,7 @@ class BatchGenerationResult(BaseModel):
     generated_suggestions_count: int
     proposals_summary: Dict[str, int]
     usage: Dict[str, Any]
+    suggestion_ids: List[str] = Field(default_factory=list)
 
 
 class UsageSummaryResponse(BaseModel):

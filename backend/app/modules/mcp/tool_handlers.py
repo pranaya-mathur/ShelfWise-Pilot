@@ -131,7 +131,14 @@ async def discover_website_catalog(db: AsyncSession, auth: McpAuthContext, args:
     denied = _require_scope(auth, SCOPE_CATALOG_READ)
     if denied:
         return denied
-    from app.modules.jobs import service as jobs
+    from fastapi import HTTPException
+
+    from app.modules.acquisition import discovery as discovery_svc
+    from app.modules.identity.permissions import Permission, role_has_permission
+
+    # Discovery mutates acquisition state — require catalog.write, not read alone.
+    if not role_has_permission(auth.role, Permission.CATALOG_WRITE):
+        return envelope(auth=auth, status="forbidden", error="rbac_catalog_write_required")
 
     url = (args.get("url") or args.get("website_url") or "").strip()
     if not url:
@@ -147,20 +154,57 @@ async def discover_website_catalog(db: AsyncSession, auth: McpAuthContext, args:
         )
     if not lower.startswith("http://") and not lower.startswith("https://"):
         return envelope(auth=auth, status="error", error="url_must_be_http_https")
-    job = await jobs.create_job(
-        db,
-        org_id=auth.org_id,
-        job_type="WEBSITE_DISCOVERY",
-        payload={"url": url, "source": "mcp"},
-        created_by=f"mcp:{auth.client_id}",
-        enqueue=False,
-    )
+
+    store_id = _parse_uuid(args.get("store_id"))
+    idem = args.get("idempotency_key") or f"mcp-discovery:{auth.client_id}:{url}"
+    try:
+        session = await discovery_svc.create_discovery(
+            db,
+            org_id=auth.org_id,
+            seed_url=url,
+            source_kind="website",
+            store_id=store_id,
+            options={
+                "max_urls": min(int(args.get("max_urls") or 2000), 10_000),
+                "source": "mcp",
+            },
+            created_by=f"mcp:{auth.user_id}:{auth.client_id}",
+            enqueue=True,
+            idempotency_key=str(idem)[:200],
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        return envelope(auth=auth, status="error", error="discovery_rejected", warnings=[detail[:300]])
+
+    job_id = str(session.durable_job_id) if session.durable_job_id else None
+    dispatch_failed = False
+    if job_id:
+        from app.modules.jobs import service as jobs
+
+        job = await jobs.get_job(db, org_id=auth.org_id, job_id=session.durable_job_id)
+        dispatch_failed = bool(job and job.error_code == "DISPATCH_FAILED")
+
+    warnings = [
+        "Long-running; poll get_job_status",
+        "Discovered products are preview-only — confirm import in the application",
+    ]
+    if dispatch_failed:
+        warnings.append("Job persisted but queue dispatch failed; recoverable via job redispatch")
     return envelope(
         auth=auth,
-        status="accepted",
-        job_id=str(job.id),
-        data={"message": "Discovery queued", "url": url},
-        warnings=["Long-running; poll get_job_status"],
+        status="accepted" if job_id and not dispatch_failed else ("error" if not job_id else "accepted"),
+        job_id=job_id,
+        data={
+            "message": "Discovery session created and dispatched" if not dispatch_failed else "Discovery persisted; dispatch failed",
+            "url": session.seed_url,
+            "discovery_session_id": str(session.id),
+            "discovery_status": session.status,
+            "preview_ref": f"/v1/acquisition/discoveries/{session.id}",
+            "application_link": f"/v1/acquisition/discoveries/{session.id}",
+            "auto_import": False,
+            "dispatch_failed": dispatch_failed,
+        },
+        warnings=warnings,
     )
 
 
@@ -170,33 +214,100 @@ async def run_catalog_audit(db: AsyncSession, auth: McpAuthContext, args: Dict[s
         return denied
     # AUDIT_RUN is RBAC; MCP scopes don't include a dedicated audit scope — require catalog.read
     # and role already intersected at token issue. Prefer durable job for Claude timeout safety.
+    from app.modules.audit.rules.ruleset import RULE_SET_VERSION_V2
+    from app.modules.catalog.models import Product
     from app.modules.identity.permissions import Permission, role_has_permission
+    from app.modules.identity.tenancy import require_optional_store_for_org
     from app.modules.jobs import service as jobs
 
     if not role_has_permission(auth.role, Permission.AUDIT_RUN):
         return envelope(auth=auth, status="forbidden", error="rbac_audit_run_required")
 
-    product_ids = args.get("product_ids") or []
-    parsed = [str(u) for u in product_ids if _parse_uuid(u)]
+    raw_ids = args.get("product_ids") or []
+    store_id = _parse_uuid(args.get("store_id"))
+    invalid = [str(u) for u in raw_ids if not _parse_uuid(u)]
+    if invalid:
+        return envelope(
+            auth=auth,
+            status="error",
+            error="invalid_product_ids",
+            warnings=[f"Rejecting invalid product identifiers: {invalid[:5]}"],
+        )
+    parsed_uuids = [_parse_uuid(u) for u in raw_ids]
+    parsed_uuids = [u for u in parsed_uuids if u]
+
+    if not parsed_uuids and not store_id:
+        return envelope(
+            auth=auth,
+            status="error",
+            error="bounded_scope_required",
+            warnings=["Provide product_ids and/or store_id; refusing unbounded whole-catalog audit"],
+        )
+
+    try:
+        await require_optional_store_for_org(db, auth.org_id, store_id)
+    except Exception as exc:
+        return envelope(auth=auth, status="error", error="store_not_authorized", warnings=[str(exc)[:200]])
+
+    if parsed_uuids:
+        found = set(
+            (
+                await db.execute(
+                    select(Product.id).where(
+                        Product.org_id == auth.org_id,
+                        Product.id.in_(parsed_uuids),
+                        Product.archived.is_(False),
+                    )
+                )
+            ).scalars().all()
+        )
+        missing = [str(pid) for pid in parsed_uuids if pid not in found]
+        if missing:
+            return envelope(
+                auth=auth,
+                status="error",
+                error="products_not_found",
+                warnings=["Invalid selection rejected; will not expand to entire catalog", *missing[:10]],
+            )
+
+    rule_set_version = args.get("rule_set_version") or RULE_SET_VERSION_V2
+    parsed = [str(u) for u in parsed_uuids]
+    idem = args.get("idempotency_key") or (
+        f"mcp-audit:{auth.client_id}:{store_id or 'nostore'}:{','.join(sorted(parsed)[:20])}"
+    )
     job = await jobs.create_job(
         db,
         org_id=auth.org_id,
         job_type="CATALOG_AUDIT",
         payload={
             "product_ids": parsed,
-            "store_id": str(args["store_id"]) if args.get("store_id") else None,
+            "store_id": str(store_id) if store_id else None,
+            "rule_set_version": rule_set_version,
             "source": "mcp",
         },
-        store_id=_parse_uuid(args.get("store_id")),
-        created_by=f"mcp:{auth.client_id}",
-        enqueue=False,
+        store_id=store_id,
+        progress_total=len(parsed) or 1,
+        created_by=f"mcp:{auth.user_id}:{auth.client_id}",
+        idempotency_key=str(idem)[:200],
+        items=[{"key": pid, "product_id": pid} for pid in parsed] or None,
+        enqueue=True,
     )
+    dispatch_failed = job.error_code == "DISPATCH_FAILED"
+    warnings = ["Poll get_job_status; results via get_catalog_audit_results"]
+    if dispatch_failed:
+        warnings.append("Job persisted but queue dispatch failed; recoverable via job redispatch")
     return envelope(
         auth=auth,
         status="accepted",
         job_id=str(job.id),
-        data={"message": "Catalog audit queued"},
-        warnings=["Poll get_job_status; results via get_catalog_audit_results"],
+        data={
+            "message": "Catalog audit dispatched" if not dispatch_failed else "Catalog audit persisted; dispatch failed",
+            "rule_set_version": rule_set_version,
+            "product_count": len(parsed),
+            "store_id": str(store_id) if store_id else None,
+            "dispatch_failed": dispatch_failed,
+        },
+        warnings=warnings,
     )
 
 
@@ -383,34 +494,79 @@ async def generate_optimization_drafts(db: AsyncSession, auth: McpAuthContext, a
     denied = _require_scope(auth, SCOPE_OPTIMIZATION_DRAFT)
     if denied:
         return denied
+    from app.modules.catalog.models import Product
     from app.modules.identity.permissions import Permission, role_has_permission
     from app.modules.jobs import service as jobs
 
     if not role_has_permission(auth.role, Permission.GENERATION_RUN):
         return envelope(auth=auth, status="forbidden", error="rbac_generation_required")
-    product_ids = [_parse_uuid(x) for x in (args.get("product_ids") or [])]
-    product_ids = [str(p) for p in product_ids if p]
-    if not product_ids and args.get("product_id"):
-        p = _parse_uuid(args.get("product_id"))
-        if p:
-            product_ids = [str(p)]
+    raw = list(args.get("product_ids") or [])
+    if args.get("product_id"):
+        raw.append(args.get("product_id"))
+    invalid = [str(x) for x in raw if not _parse_uuid(x)]
+    if invalid:
+        return envelope(auth=auth, status="error", error="invalid_product_ids", warnings=invalid[:5])
+    product_uuids = [_parse_uuid(x) for x in raw]
+    product_uuids = [p for p in product_uuids if p]
+    # Deduplicate while preserving order
+    seen = set()
+    ordered: List[uuid.UUID] = []
+    for p in product_uuids:
+        if p not in seen:
+            seen.add(p)
+            ordered.append(p)
+    product_ids = [str(p) for p in ordered]
     if not product_ids:
         return envelope(auth=auth, status="error", error="product_ids_required")
+
+    found = set(
+        (
+            await db.execute(
+                select(Product.id).where(
+                    Product.org_id == auth.org_id,
+                    Product.id.in_(ordered),
+                    Product.archived.is_(False),
+                )
+            )
+        ).scalars().all()
+    )
+    missing = [str(p) for p in ordered if p not in found]
+    if missing:
+        return envelope(auth=auth, status="error", error="products_not_found", warnings=missing[:10])
+
+    fields = args.get("fields")
+    idem = args.get("idempotency_key") or f"mcp-gen:{auth.client_id}:{','.join(sorted(product_ids)[:20])}"
     job = await jobs.create_job(
         db,
         org_id=auth.org_id,
         job_type="AI_GENERATION",
-        payload={"product_ids": product_ids, "source": "mcp"},
-        created_by=f"mcp:{auth.client_id}",
-        items=[{"key": pid} for pid in product_ids],
-        enqueue=False,
+        payload={
+            "product_ids": product_ids,
+            "fields": fields if isinstance(fields, list) else None,
+            "force_regenerate": bool(args.get("force_regenerate") or False),
+            "model_id": args.get("model_id"),
+            "source": "mcp",
+        },
+        store_id=_parse_uuid(args.get("store_id")),
+        created_by=f"mcp:{auth.user_id}:{auth.client_id}",
+        idempotency_key=str(idem)[:200],
+        items=[{"key": pid, "product_id": pid} for pid in product_ids],
+        enqueue=True,
     )
+    dispatch_failed = job.error_code == "DISPATCH_FAILED"
+    warnings = ["No auto-approve or publish via MCP", "Human review required before publish"]
+    if dispatch_failed:
+        warnings.append("Job persisted but queue dispatch failed; recoverable via job redispatch")
     return envelope(
         auth=auth,
         status="accepted",
         job_id=str(job.id),
-        data={"message": "Generation queued; human review still required before publish"},
-        warnings=["No auto-approve or publish via MCP"],
+        data={
+            "message": "Generation dispatched; human review still required before publish",
+            "product_ids": product_ids,
+            "dispatch_failed": dispatch_failed,
+        },
+        warnings=warnings,
     )
 
 
@@ -489,17 +645,63 @@ async def generate_catalog_report(db: AsyncSession, auth: McpAuthContext, args: 
             data={"report_type": "summary", "product_count": count},
             warnings=["Full export requires shelfwise:export scope"],
         )
+    from app.modules.identity.permissions import Permission, role_has_permission
     from app.modules.jobs import service as jobs
 
+    if not role_has_permission(auth.role, Permission.EXPORT_CREATE):
+        return envelope(auth=auth, status="forbidden", error="rbac_export_required")
+
+    fmt = str(args.get("format") or args.get("export_type") or "pdf").strip().lower()
+    supported = {"csv", "pdf", "bundle", "report", "diagnostic"}
+    if fmt not in supported:
+        return envelope(
+            auth=auth,
+            status="error",
+            error="unsupported_format",
+            warnings=[f"Supported formats: csv, pdf, bundle (got '{fmt}')"],
+        )
+    audit_run_id = _parse_uuid(args.get("audit_run_id"))
+    if fmt in ("pdf", "report", "diagnostic") and audit_run_id:
+        from app.modules.audit.models import AuditRun
+
+        run = (
+            await db.execute(
+                select(AuditRun).where(AuditRun.id == audit_run_id, AuditRun.org_id == auth.org_id)
+            )
+        ).scalar_one_or_none()
+        if not run:
+            return envelope(auth=auth, status="error", error="audit_run_not_found")
+
+    idem = args.get("idempotency_key") or f"mcp-export:{auth.client_id}:{fmt}:{audit_run_id or 'latest'}"
     job = await jobs.create_job(
         db,
         org_id=auth.org_id,
         job_type="EXPORT",
-        payload={"format": args.get("format") or "json", "source": "mcp"},
-        created_by=f"mcp:{auth.client_id}",
-        enqueue=False,
+        payload={
+            "format": fmt,
+            "audit_run_id": str(audit_run_id) if audit_run_id else None,
+            "include_traceability_columns": bool(args.get("include_traceability_columns", True)),
+            "source": "mcp",
+        },
+        created_by=f"mcp:{auth.user_id}:{auth.client_id}",
+        idempotency_key=str(idem)[:200],
+        enqueue=True,
     )
-    return envelope(auth=auth, status="accepted", job_id=str(job.id), data={"message": "Export queued"})
+    dispatch_failed = job.error_code == "DISPATCH_FAILED"
+    warnings = []
+    if dispatch_failed:
+        warnings.append("Job persisted but queue dispatch failed; recoverable via job redispatch")
+    return envelope(
+        auth=auth,
+        status="accepted",
+        job_id=str(job.id),
+        data={
+            "message": "Export dispatched" if not dispatch_failed else "Export persisted; dispatch failed",
+            "format": fmt,
+            "dispatch_failed": dispatch_failed,
+        },
+        warnings=warnings,
+    )
 
 
 async def get_job_status(db: AsyncSession, auth: McpAuthContext, args: Dict[str, Any]):
@@ -516,17 +718,29 @@ async def get_job_status(db: AsyncSession, auth: McpAuthContext, args: Dict[str,
     job = await jobs.get_job(db, org_id=auth.org_id, job_id=jid)
     if not job:
         return envelope(auth=auth, status="error", error="job_not_found")
+    result = dict(job.result_summary or {})
+    data = {
+        "job_type": job.job_type,
+        "status": job.status,
+        "progress_current": job.progress_current,
+        "progress_total": job.progress_total,
+        "error": job.error_message,
+        "error_code": job.error_code,
+        "result_summary": result,
+        "checkpoint": job.checkpoint or {},
+    }
+    if job.job_type == "EXPORT" and result.get("download_path"):
+        data["report_download_path"] = result["download_path"]
+        data["secure_report_access"] = True
+    if result.get("discovery_session_id") or result.get("discovery_id"):
+        data["discovery_session_id"] = result.get("discovery_session_id") or result.get("discovery_id")
+    if result.get("audit_run_id"):
+        data["audit_run_id"] = result["audit_run_id"]
     return envelope(
         auth=auth,
         status="ok",
         job_id=str(job.id),
-        data={
-            "job_type": job.job_type,
-            "status": job.status,
-            "progress_current": job.progress_current,
-            "progress_total": job.progress_total,
-            "error": job.error_message,
-        },
+        data=data,
         freshness=(
             job.completed_at.isoformat()
             if getattr(job, "completed_at", None)
