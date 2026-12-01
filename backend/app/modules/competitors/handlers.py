@@ -40,6 +40,30 @@ async def handle_competitor_sync(db: AsyncSession, job: DurableJob) -> JobOutcom
     )
 
 
+@register("COMPETITOR_BENCHMARK")
+async def handle_competitor_benchmark(db: AsyncSession, job: DurableJob) -> JobOutcome:
+    from app.modules.competitors import benchmark as bench_svc
+
+    payload = job.payload or {}
+    match_id = _uuid(payload.get("match_id"))
+    merchant_id = _uuid(payload.get("merchant_product_id"))
+    rule_set = payload.get("rule_set_version") or "v2.0.0"
+    if match_id:
+        try:
+            result = await bench_svc.benchmark_match(
+                db, org_id=job.org_id, match_id=match_id, rule_set_version=rule_set
+            )
+            return JobOutcome("COMPLETED", result)
+        except LookupError as exc:
+            return JobOutcome("FAILED", {}, "NOT_FOUND", str(exc))
+    if merchant_id:
+        result = await bench_svc.benchmark_for_merchant_product(
+            db, org_id=job.org_id, merchant_product_id=merchant_id, rule_set_version=rule_set
+        )
+        return JobOutcome("COMPLETED", result)
+    return JobOutcome("FAILED", {}, "INVALID_PAYLOAD", "match_id or merchant_product_id required")
+
+
 @register("PRODUCT_MATCHING")
 async def handle_product_matching(db: AsyncSession, job: DurableJob) -> JobOutcome:
     payload = job.payload or {}

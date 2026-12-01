@@ -9,6 +9,9 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db
+from app.modules.competitors import benchmark as bench_svc
+from app.modules.competitors import change_monitor as change_svc
+from app.modules.competitors import pricing as price_svc
 from app.modules.competitors import service
 from app.modules.competitors.models import CompetitorObservation, CompetitorProduct, ProductMatch
 from app.modules.competitors.schemas import (
@@ -261,3 +264,73 @@ async def decide_match(
         return match
     except LookupError:
         raise HTTPException(status_code=404, detail="match_not_found")
+
+
+@router.get("/matches/{match_id}/benchmark")
+async def get_match_benchmark(
+    match_id: uuid.UUID,
+    rule_set_version: str = Query("v2.0.0"),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
+    try:
+        return await bench_svc.benchmark_match(
+            db, org_id=org_id, match_id=match_id, rule_set_version=rule_set_version
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/products/merchant/{merchant_product_id}/benchmarks")
+async def get_merchant_benchmarks(
+    merchant_product_id: uuid.UUID,
+    rule_set_version: str = Query("v2.0.0"),
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
+    return await bench_svc.benchmark_for_merchant_product(
+        db,
+        org_id=org_id,
+        merchant_product_id=merchant_product_id,
+        rule_set_version=rule_set_version,
+    )
+
+
+@router.get("/matches/{match_id}/price-compare")
+async def get_price_compare(
+    match_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
+    try:
+        return await price_svc.price_compare_match(db, org_id=org_id, match_id=match_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/assortment-gaps")
+async def get_assortment_gaps(
+    source_id: Optional[uuid.UUID] = None,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
+    return await price_svc.assortment_gap(db, org_id=org_id, source_id=source_id)
+
+
+@router.post("/sources/{source_id}/scan-changes")
+async def scan_competitor_changes(
+    source_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_WRITE)),
+):
+    try:
+        result = await change_svc.scan_source_for_changes(db, org_id=org_id, source_id=source_id)
+        await db.commit()
+        return result
+    except LookupError:
+        raise HTTPException(status_code=404, detail="source_not_found")
