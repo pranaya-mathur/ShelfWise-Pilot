@@ -1496,6 +1496,71 @@ export async function getOverviewMetrics(): Promise<OverviewMetrics> {
   return request("/analytics/overview");
 }
 
+/* ─── Phase 3 Advanced Intelligence ─── */
+
+export async function listCompetitorSources(): Promise<any[]> {
+  return request("/competitors/sources");
+}
+
+export async function listCompetitorMatches(params: { match_class?: string } = {}): Promise<any[]> {
+  const sp = new URLSearchParams();
+  if (params.match_class) sp.set("match_class", params.match_class);
+  const qs = sp.toString();
+  return request(`/competitors/matches${qs ? `?${qs}` : ""}`);
+}
+
+export async function getAssortmentGaps(): Promise<any> {
+  return request("/competitors/assortment-gaps");
+}
+
+export async function listVisualAssets(productId?: string): Promise<any[]> {
+  const qs = productId ? `?product_id=${productId}` : "";
+  return request(`/visual/assets${qs}`);
+}
+
+export async function listVisualAnalyses(productId?: string): Promise<any[]> {
+  const qs = productId ? `?product_id=${productId}` : "";
+  return request(`/visual/analyses${qs}`);
+}
+
+export async function listDuplicateImageGroups(): Promise<any[]> {
+  return request("/visual/duplicates");
+}
+
+export async function listCommercialSources(): Promise<any[]> {
+  return request("/commercial/sources");
+}
+
+export async function getRevenueOverview(days = 30): Promise<any> {
+  return request(`/commercial/revenue/overview?days=${days}`);
+}
+
+export async function getCommercialImpactWindows(): Promise<any> {
+  return request("/commercial/impact-windows");
+}
+
+export async function getConnectorCapabilities(): Promise<any> {
+  return request("/commercial/connectors/capabilities");
+}
+
+export async function listOpportunities(priority?: string): Promise<any[]> {
+  const qs = priority ? `?priority=${priority}` : "";
+  return request(`/opportunities${qs}`);
+}
+
+export async function recomputeOpportunities(productId?: string): Promise<any> {
+  const qs = productId ? `?product_id=${productId}` : "";
+  return request(`/opportunities/recompute${qs}`, { method: "POST" });
+}
+
+export async function getOpportunityConfig(): Promise<any> {
+  return request("/opportunities/config");
+}
+
+export async function getProductIntelligence(productId: string): Promise<any> {
+  return request(`/opportunities/products/${productId}/intelligence`);
+}
+
 /** Convenience namespace used by newer commercial MVP components. */
 export const api = {
   getProductsWorkspace,
@@ -1544,6 +1609,20 @@ export const api = {
   rollbackPublish,
   getImpactAnalytics,
   getOverviewMetrics,
+  listCompetitorSources,
+  listCompetitorMatches,
+  getAssortmentGaps,
+  listVisualAssets,
+  listVisualAnalyses,
+  listDuplicateImageGroups,
+  listCommercialSources,
+  getRevenueOverview,
+  getCommercialImpactWindows,
+  getConnectorCapabilities,
+  listOpportunities,
+  recomputeOpportunities,
+  getOpportunityConfig,
+  getProductIntelligence,
   fetchPublishJobs,
   fetchWorkspace,
   fetchUsageSummary,
