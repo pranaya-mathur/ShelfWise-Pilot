@@ -20,6 +20,10 @@ import {
   Activity,
   Rocket,
   TrendingUp,
+  Swords,
+  ImageIcon,
+  CircleDollarSign,
+  Target,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -149,6 +153,34 @@ export default function Sidebar({
       id: "impact",
       label: "Impact Analytics",
       icon: TrendingUp,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "competitors",
+      label: "Competitor Intelligence",
+      icon: Swords,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "visual",
+      label: "Visual Intelligence",
+      icon: ImageIcon,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "revenue",
+      label: "Revenue Intelligence",
+      icon: CircleDollarSign,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "opportunities",
+      label: "Opportunity Intelligence",
+      icon: Target,
       badge: null,
       highlightBadge: false,
     },

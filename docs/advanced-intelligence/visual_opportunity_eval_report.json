@@ -1,0 +1,29 @@
+{
+  "visual_fixtures": {
+    "ok_quality_score": 0.7565,
+    "ok_phash": "b8659e9a6d383465",
+    "low_issues": [
+      "LOW_RESOLUTION",
+      "LIKELY_BLURRY",
+      "POOR_EXPOSURE"
+    ],
+    "ocr_candidates": 3,
+    "consistency": "CONSISTENT"
+  },
+  "opportunity_sample": {
+    "score": 58.7838,
+    "priority": "MEDIUM",
+    "confidence": 0.7833,
+    "policy_bypass": false
+  },
+  "embeddings": {
+    "MATCHING_SEMANTIC_ENABLED": false,
+    "VISUAL_EMBEDDING_ENABLED": false,
+    "status": "NOT VALIDATED"
+  },
+  "live_connectors": {
+    "shopify_orders": "NOT VALIDATED",
+    "ga4": "NOT VALIDATED",
+    "gsc": "NOT VALIDATED"
+  }
+}

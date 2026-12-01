@@ -49,6 +49,10 @@ def _load_builtin_handlers() -> None:
     _loaded = True
     # Imported lazily to avoid circular imports at app start-up.
     import app.modules.acquisition.handlers  # noqa: F401
+    import app.modules.competitors.handlers  # noqa: F401
+    import app.modules.visual.handlers  # noqa: F401
+    import app.modules.commercial.handlers  # noqa: F401
+    import app.modules.opportunity.handlers  # noqa: F401
 
 
 def _uuid(value: Any) -> Optional[uuid.UUID]:

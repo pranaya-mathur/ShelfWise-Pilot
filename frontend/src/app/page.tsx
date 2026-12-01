@@ -19,6 +19,10 @@ import CatalogAuditWorkspace from "@/components/CatalogAuditWorkspace";
 import PublishingCenter from "@/components/PublishingCenter";
 import MonitoringCenter from "@/components/MonitoringCenter";
 import ImpactAnalytics from "@/components/ImpactAnalytics";
+import CompetitorIntelligence from "@/components/CompetitorIntelligence";
+import VisualIntelligence from "@/components/VisualIntelligence";
+import RevenueIntelligence from "@/components/RevenueIntelligence";
+import OpportunityIntelligence from "@/components/OpportunityIntelligence";
 import OverviewMetrics from "@/components/OverviewMetrics";
 import AiOptimization from "@/components/AiOptimization";
 import ProductKnowledge from "@/components/ProductKnowledge";
@@ -250,6 +254,26 @@ export default function Home() {
           title: "Impact Analytics",
           desc: "Measured quality change from verified publishes only. No revenue or traffic estimates.",
         };
+      case "competitors":
+        return {
+          title: "Competitor Intelligence",
+          desc: "Competitor sources, hybrid matching, benchmarks, and assortment gaps (observation-only).",
+        };
+      case "visual":
+        return {
+          title: "Visual Intelligence",
+          desc: "Image quality, duplicates, OCR evidence, and catalog consistency — no image generation.",
+        };
+      case "revenue":
+        return {
+          title: "Revenue Intelligence",
+          desc: "CSV-first commercial metrics and publish impact windows (observed correlation, not causal ROI).",
+        };
+      case "opportunities":
+        return {
+          title: "Opportunity Intelligence",
+          desc: "Unified control tower scoring catalog, commercial, competitor, visual, and monitoring signals.",
+        };
       case "review":
         return {
           title: "Review",
@@ -437,6 +461,10 @@ export default function Home() {
           {activeTab === "publishing" && <PublishingCenter />}
           {activeTab === "monitoring" && <MonitoringCenter />}
           {activeTab === "impact" && <ImpactAnalytics />}
+          {activeTab === "competitors" && <CompetitorIntelligence />}
+          {activeTab === "visual" && <VisualIntelligence />}
+          {activeTab === "revenue" && <RevenueIntelligence />}
+          {activeTab === "opportunities" && <OpportunityIntelligence />}
 
           {activeTab === "dashboard" && (
             <div className="space-y-6">

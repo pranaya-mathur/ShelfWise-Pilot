@@ -31,15 +31,21 @@ export default function OverviewMetrics() {
   }
   if (!m) return <p className="text-xs text-slate-500">Loading live metrics…</p>;
   return (
-    <section data-testid="overview-metrics" className="grid grid-cols-2 md:grid-cols-4 gap-3">
-      <Tile label="Products" value={m.catalog.products} hint={`${m.catalog.audited_products} audited`} />
-      <Tile label="Avg quality score" value={m.catalog.avg_quality_score ?? "—"} hint={m.last_audit ? `Last audit ${m.last_audit.rule_set_version}` : "No audit yet"} />
-      <Tile label="Pending review" value={m.ai_review.pending_review} hint={`${m.ai_review.blocked} blocked by safeguards`} />
-      <Tile label="Published" value={m.publishing.published} hint={`${m.publishing.pending_publish} waiting to publish`} />
-      <Tile label="Needs attention" value={m.publishing.needs_attention} hint="uncertain / stale publishes" />
-      <Tile label="Open monitoring events" value={m.monitoring.unresolved_total} />
-      <Tile label="Evidence conflicts" value={m.knowledge.open_evidence_conflicts} />
-      <Tile label="Last sync" value={m.sync ? m.sync.status : "—"} hint={m.sync ? new Date(m.sync.created_at).toLocaleString() : "No sync yet"} />
-    </section>
+    <div className="space-y-3">
+      <section data-testid="overview-metrics" className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <Tile label="Products" value={m.catalog.products} hint={`${m.catalog.audited_products} audited`} />
+        <Tile label="Avg quality score" value={m.catalog.avg_quality_score ?? "—"} hint={m.last_audit ? `Last audit ${m.last_audit.rule_set_version}` : "No audit yet"} />
+        <Tile label="Pending review" value={m.ai_review.pending_review} hint={`${m.ai_review.blocked} blocked by safeguards`} />
+        <Tile label="Published" value={m.publishing.published} hint={`${m.publishing.pending_publish} waiting to publish`} />
+        <Tile label="Needs attention" value={m.publishing.needs_attention} hint="uncertain / stale publishes" />
+        <Tile label="Open monitoring events" value={m.monitoring.unresolved_total} />
+        <Tile label="Evidence conflicts" value={m.knowledge.open_evidence_conflicts} />
+        <Tile label="Last sync" value={m.sync ? m.sync.status : "—"} hint={m.sync ? new Date(m.sync.created_at).toLocaleString() : "No sync yet"} />
+      </section>
+      <p className="text-[11px] text-slate-500" data-testid="overview-intel-links">
+        Advanced intelligence: Competitor · Visual · Revenue · Opportunity workspaces are available in the sidebar.
+        Metrics there stay empty until sources are connected — no fabricated numbers.
+      </p>
+    </div>
   );
 }
