@@ -20,6 +20,7 @@ import app.modules.acquisition.models  # noqa: F401  (discovery/sync, SW-016/017
 from app.modules.identity.router import router as workspace_router
 from app.modules.identity.auth_router import router as auth_router
 from app.modules.audit.router import router as audit_router
+from app.modules.audit.seo import router as seo_router
 from app.modules.catalog.router import catalog_router, products_router
 from app.modules.generation.router import router as generation_router
 from app.modules.review.router import router as review_router
@@ -74,6 +75,7 @@ from app.modules.observability.metrics import metrics_registry
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(workspace_router, prefix=settings.API_V1_STR)
 app.include_router(audit_router, prefix=settings.API_V1_STR)
+app.include_router(seo_router, prefix=settings.API_V1_STR)
 app.include_router(catalog_router, prefix=settings.API_V1_STR)
 app.include_router(products_router, prefix=settings.API_V1_STR)
 app.include_router(generation_router, prefix=settings.API_V1_STR)

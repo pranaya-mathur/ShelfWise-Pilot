@@ -83,13 +83,57 @@ async def get_latest_audit_run(
     return res.scalars().first()
 
 
+@router.get("/packs")
+async def list_category_packs(
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
+    """Category packs (rule set v2.0.0) with their required attributes and resolution keywords."""
+    from app.modules.audit.rules.v2.packs import PACK_KEYWORDS, PACK_REQUIREMENTS
+
+    out = []
+    for pack in ("electronics", "apparel", "beauty", "furniture", "general"):
+        out.append(
+            {
+                "pack": pack,
+                "keywords": list(PACK_KEYWORDS.get(pack, ())),
+                "required": [
+                    {"rule": f"v2.pack.{pack}.{suffix}", "label": label, "aliases": list(aliases), "severity": sev.value}
+                    for suffix, label, aliases, sev in PACK_REQUIREMENTS.get(pack, [])
+                ],
+            }
+        )
+    return {"rule_set_version": "v2.0.0", "packs": out}
+
+
 @router.get("/rules", response_model=List[RuleDefinitionResponse])
 async def list_registered_rules(
+    rule_set_version: str = Query("v1.0.0"),
     _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
-    Returns the declarative rule registry catalog across all 5 dimensions.
+    Returns the declarative rule registry catalog. v1.0.0 (default, 16 rules) or v2.0.0 (rule packs).
     """
+    from app.modules.audit.rules.ruleset import RULE_SET_VERSION_V2, UnknownRuleSetVersion, normalize_version, v2_specs
+
+    try:
+        version = normalize_version(rule_set_version)
+    except UnknownRuleSetVersion as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if version == RULE_SET_VERSION_V2:
+        return [
+            RuleDefinitionResponse(
+                rule_id=sp.rule_id,
+                dimension=sp.dimension.value,
+                severity=sp.severity.value,
+                version=version,
+                description=sp.description,
+                weight=DIMENSION_WEIGHTS[sp.dimension],
+                category_applicability=[sp.pack] if sp.pack else None,
+                area=sp.area,
+                pack=sp.pack,
+            )
+            for sp in v2_specs()
+        ]
     rules = rule_registry.get_all_rules()
     return [
         RuleDefinitionResponse(

@@ -15,6 +15,8 @@ import PilotReadinessCard from "@/components/PilotReadinessCard";
 import ProductCatalog from "@/components/ProductCatalog";
 import JobCenter from "@/components/JobCenter";
 import DataSourcesWorkspace from "@/components/DataSourcesWorkspace";
+import CatalogAuditWorkspace from "@/components/CatalogAuditWorkspace";
+import SeoIntelligence from "@/components/SeoIntelligence";
 import {
   ArrowRight,
   Play,
@@ -206,6 +208,11 @@ export default function Home() {
           title: "Catalog Audit",
           desc: "Review detected quality issues across product titles, descriptions, and specifications.",
         };
+      case "seo":
+        return {
+          title: "SEO Intelligence",
+          desc: "On-page SEO audit and grounded recommendations from your stored product data (no search-volume estimates).",
+        };
       case "review":
         return {
           title: "Review & Approve Improvements",
@@ -386,6 +393,7 @@ export default function Home() {
           {/* TAB 1: DASHBOARD OVERVIEW */}
           {activeTab === "catalog" && <ProductCatalog />}
           {activeTab === "jobs" && <JobCenter />}
+          {activeTab === "seo" && <SeoIntelligence />}
 
           {activeTab === "dashboard" && (
             <div className="space-y-6">
@@ -549,6 +557,7 @@ export default function Home() {
           {/* TAB 3: CATALOG ISSUES */}
           {activeTab === "audit" && (
             <div className="space-y-6">
+              <CatalogAuditWorkspace />
               <IssueTable
                 hasData={hasData}
                 issues={issues}

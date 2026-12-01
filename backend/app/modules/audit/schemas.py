@@ -51,6 +51,8 @@ class AuditResultResponse(BaseModel):
     score: int
     dimension_scores: Dict[str, Any]
     created_at: datetime
+    pack: Optional[str] = None
+    coverage: Optional[Dict[str, Any]] = None
     issues: Optional[List[IssueResponse]] = None
 
 
@@ -62,4 +64,6 @@ class RuleDefinitionResponse(BaseModel):
     description: str
     weight: float
     category_applicability: Optional[List[str]] = None
+    area: Optional[str] = None
+    pack: Optional[str] = None
 

@@ -13,6 +13,7 @@ import {
   Sparkles,
   Package,
   ListTodo,
+  Search,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -86,6 +87,13 @@ export default function Sidebar({
       id: "audit",
       label: "Catalog Audit",
       icon: FileCheck2,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "seo",
+      label: "SEO Intelligence",
+      icon: Search,
       badge: null,
       highlightBadge: false,
     },

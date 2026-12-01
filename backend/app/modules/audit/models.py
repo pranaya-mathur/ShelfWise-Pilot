@@ -75,6 +75,13 @@ class AuditResult(Base, TimestampMixin):
         default=dict,
     )
 
+    # SW-021/022: coverage metrics + resolved category pack (None for legacy v1 rows)
+    pack: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    coverage: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+
     # Relationships
     audit_run: Mapped["AuditRun"] = relationship("AuditRun", back_populates="results")
     issues: Mapped[List["Issue"]] = relationship(

@@ -1,4 +1,5 @@
 import uuid
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,16 +8,33 @@ from sqlalchemy.orm import selectinload
 from app.modules.audit.models import AuditRun, AuditResult, Issue
 from app.modules.audit.rules.base import Dimension, EvaluationResult, RuleStatus
 from app.modules.audit.rules.registry import rule_registry
+from app.modules.audit.rules.ruleset import (
+    RULE_SET_VERSION_V1,
+    RULE_SET_VERSION_V2,
+    UnknownRuleSetVersion,
+    evaluate_v2,
+    normalize_version,
+    resolved_pack,
+)
 from app.modules.audit.scoring import AuditScoreReport, calculate_audit_score
 from app.modules.catalog.models import Product, ProductVersion
 from app.modules.identity.tenancy import require_optional_store_for_org
 
 
-def audit_snapshot_sync(snapshot: Dict[str, Any]) -> Tuple[AuditScoreReport, List[EvaluationResult]]:
+def audit_snapshot_sync(
+    snapshot: Dict[str, Any],
+    rule_set_version: str = RULE_SET_VERSION_V1,
+    context: Optional[Dict[str, Any]] = None,
+) -> Tuple[AuditScoreReport, List[EvaluationResult]]:
     """
-    Synchronously evaluate snapshot against all registered rules.
+    Synchronously evaluate snapshot against a pinned rule set (v1.0.0 legacy, v2.0.0 packs).
     Pure mathematical deterministic audit with zero external dependencies.
     """
+    version = normalize_version(rule_set_version)
+    if version == RULE_SET_VERSION_V2:
+        evaluations_v2 = evaluate_v2(snapshot, context)
+        return calculate_audit_score(evaluations_v2), evaluations_v2
+
     category = snapshot.get("category")
     evaluations: List[EvaluationResult] = []
 
@@ -43,17 +61,78 @@ def audit_snapshot_sync(snapshot: Dict[str, Any]) -> Tuple[AuditScoreReport, Lis
     return report, evaluations
 
 
+def _variant_dicts(product: Product) -> Optional[List[Dict[str, Any]]]:
+    """Persisted variant rows as rule-engine dicts (None when the product has no variant rows)."""
+    rows = list(getattr(product, "variants", None) or [])
+    if not rows:
+        return None
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "sku": r.sku,
+                "barcode": getattr(r, "barcode", None),
+                "title": getattr(r, "title", None),
+                "price": str(r.price) if getattr(r, "price", None) is not None else None,
+                "compare_at_price": str(r.compare_at_price) if getattr(r, "compare_at_price", None) is not None else None,
+                "option_values": getattr(r, "option_values", None) or {},
+                "availability": getattr(r, "availability", None),
+            }
+        )
+    return out
+
+
+def _build_context(product: Product, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    ctx: Dict[str, Any] = {}
+    variants = _variant_dicts(product)
+    if variants is not None:
+        ctx["variants"] = variants
+    if product.category and not snapshot.get("category"):
+        ctx["category"] = product.category
+    return ctx
+
+
+def _compact_coverage(report: AuditScoreReport, evaluations: List[EvaluationResult]) -> Dict[str, Any]:
+    cov = dict(report.coverage)
+    cov["not_evaluated_rules"] = [
+        {"rule_id": e.rule_id, "missing_inputs": e.missing_inputs}
+        for e in evaluations
+        if e.status == RuleStatus.NOT_EVALUATED
+    ]
+    return cov
+
+
+def _merge_coverage(agg: Dict[str, Any], cov: Dict[str, Any]) -> None:
+    for k in ("total_rules", "evaluated", "not_evaluated", "not_applicable", "applicable"):
+        agg[k] = agg.get(k, 0) + int(cov.get(k, 0))
+    by_area = agg.setdefault("by_area", {})
+    for area, b in (cov.get("by_area") or {}).items():
+        t = by_area.setdefault(area, {"pass": 0, "fail": 0, "not_applicable": 0, "not_evaluated": 0})
+        for kk in t:
+            t[kk] += int(b.get(kk, 0))
+    mi = agg.setdefault("missing_inputs", {})
+    for name, n in (cov.get("missing_inputs") or {}).items():
+        mi[name] = mi.get(name, 0) + int(n)
+
+
 async def execute_audit_run(
     db: AsyncSession,
     org_id: uuid.UUID,
     store_id: Optional[uuid.UUID] = None,
     product_ids: Optional[List[uuid.UUID]] = None,
-    rule_set_version: str = "v1.0.0",
+    rule_set_version: Optional[str] = RULE_SET_VERSION_V1,
 ) -> AuditRun:
     """
     Executes a deterministic audit across product versions in the organization.
     Saves AuditRun, AuditResult, and Issue records to PostgreSQL.
     """
+    try:
+        rule_set_version = normalize_version(rule_set_version)
+    except UnknownRuleSetVersion as exc:
+        from fastapi import HTTPException
+
+        raise HTTPException(status_code=422, detail=str(exc))
+
     # AUD-003: a supplied store_id must belong to this organization (404 otherwise).
     await require_optional_store_for_org(db, org_id, store_id)
 
@@ -61,8 +140,8 @@ async def execute_audit_run(
     DUMMY_SWAGGER_UUID = uuid.UUID("3fa85f64-5717-4562-b3fc-2c963f66afa6")
     stmt = (
         select(Product)
-        .options(selectinload(Product.versions))
-        .where(Product.org_id == org_id)
+        .options(selectinload(Product.versions), selectinload(Product.variants))
+        .where(Product.org_id == org_id, Product.archived.is_(False))
     )
     if store_id and store_id != DUMMY_SWAGGER_UUID:
         stmt = stmt.where(Product.store_id == store_id)
@@ -114,6 +193,9 @@ async def execute_audit_run(
     total_info = 0
     descriptions_to_review = 0
     missing_specifications = 0
+    coverage_agg: Dict[str, Any] = {}
+    pack_counts: Dict[str, int] = {}
+    now_ts = datetime.now(timezone.utc)
 
     for product in products:
         # Get latest version or construct minimal snapshot
@@ -141,7 +223,8 @@ async def execute_audit_run(
             version_id = version.id
 
         # Run deterministic evaluation
-        score_report, evaluations = audit_snapshot_sync(snapshot)
+        context = _build_context(product, snapshot) if rule_set_version == RULE_SET_VERSION_V2 else None
+        score_report, evaluations = audit_snapshot_sync(snapshot, rule_set_version, context)
 
         # Dimension score dictionary for DB JSONB
         dim_scores_dict = {
@@ -160,6 +243,8 @@ async def execute_audit_run(
             product_version_id=version_id,
             score=score_report.overall_score,
             dimension_scores=dim_scores_dict,
+            pack=resolved_pack(snapshot, context) if rule_set_version == RULE_SET_VERSION_V2 else None,
+            coverage=_compact_coverage(score_report, evaluations) if rule_set_version == RULE_SET_VERSION_V2 else None,
         )
         db.add(audit_result)
         await db.flush()
@@ -201,6 +286,15 @@ async def execute_audit_run(
         else:
             dist_good += 1
 
+        _merge_coverage(coverage_agg, score_report.coverage)
+        if audit_result.pack:
+            pack_counts[audit_result.pack] = pack_counts.get(audit_result.pack, 0) + 1
+        product.latest_quality_score = float(score)
+        product.latest_issue_count = int(
+            score_report.critical_issues_count + score_report.warning_issues_count + score_report.info_issues_count
+        )
+        product.last_audited_at = now_ts
+
         total_critical += score_report.critical_issues_count
         total_warning += score_report.warning_issues_count
         total_info += score_report.info_issues_count
@@ -215,8 +309,15 @@ async def execute_audit_run(
         for dim_val in dim_sums
     }
 
+    applicable = coverage_agg.get("applicable", 0)
+    coverage_agg["evaluated_ratio"] = (
+        round(coverage_agg.get("evaluated", 0) / applicable, 4) if applicable else 1.0
+    )
     audit_run.status = "COMPLETED"
     audit_run.summary_scores = {
+        "rule_set_version": rule_set_version,
+        "coverage": coverage_agg,
+        "pack_distribution": pack_counts,
         "overall_score": avg_score,
         "items_evaluated": total_products,
         "descriptions_to_review": descriptions_to_review,

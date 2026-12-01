@@ -18,6 +18,7 @@ class DimensionScore(BaseModel):
     failed_count: int
     not_applicable_count: int
     applicable: bool
+    not_evaluated_count: int = 0
 
 
 class AuditScoreReport(BaseModel):
@@ -30,6 +31,42 @@ class AuditScoreReport(BaseModel):
     critical_issues_count: int
     warning_issues_count: int
     info_issues_count: int
+    not_evaluated_count: int = 0
+    coverage: Dict[str, Any] = {}
+
+
+def build_coverage(evaluations: List[EvaluationResult]) -> Dict[str, Any]:
+    """Coverage metrics: how much of the rule set actually had the inputs to be evaluated."""
+    by_area: Dict[str, Dict[str, int]] = {}
+    missing: Dict[str, int] = {}
+    counts = {"pass": 0, "fail": 0, "not_applicable": 0, "not_evaluated": 0}
+    for e in evaluations:
+        area = e.area or e.dimension.value
+        bucket = by_area.setdefault(area, {"pass": 0, "fail": 0, "not_applicable": 0, "not_evaluated": 0})
+        key = {
+            RuleStatus.PASS: "pass",
+            RuleStatus.FAIL: "fail",
+            RuleStatus.NOT_APPLICABLE: "not_applicable",
+            RuleStatus.NOT_EVALUATED: "not_evaluated",
+        }[e.status]
+        bucket[key] += 1
+        counts[key] += 1
+        if e.status == RuleStatus.NOT_EVALUATED:
+            for m in e.missing_inputs:
+                missing[m] = missing.get(m, 0) + 1
+    applicable = counts["pass"] + counts["fail"] + counts["not_evaluated"]
+    evaluated = counts["pass"] + counts["fail"]
+    return {
+        "total_rules": len(evaluations),
+        "evaluated": evaluated,
+        "not_evaluated": counts["not_evaluated"],
+        "not_applicable": counts["not_applicable"],
+        "applicable": applicable,
+        # share of applicable rules that could actually be evaluated (1.0 when nothing applicable)
+        "evaluated_ratio": round(evaluated / applicable, 4) if applicable else 1.0,
+        "by_area": by_area,
+        "missing_inputs": missing,
+    }
 
 
 def calculate_audit_score(evaluations: List[EvaluationResult]) -> AuditScoreReport:
@@ -63,6 +100,7 @@ def calculate_audit_score(evaluations: List[EvaluationResult]) -> AuditScoreRepo
         passed = sum(1 for r in rules_in_dim if r.status == RuleStatus.PASS)
         failed = sum(1 for r in rules_in_dim if r.status == RuleStatus.FAIL)
         not_app = sum(1 for r in rules_in_dim if r.status == RuleStatus.NOT_APPLICABLE)
+        not_eval = sum(1 for r in rules_in_dim if r.status == RuleStatus.NOT_EVALUATED)
         applicable_count = passed + failed
 
         is_applicable = applicable_count > 0
@@ -76,6 +114,7 @@ def calculate_audit_score(evaluations: List[EvaluationResult]) -> AuditScoreRepo
             "passed": passed,
             "failed": failed,
             "not_applicable": not_app,
+            "not_evaluated": not_eval,
             "applicable": is_applicable,
             "pass_ratio": pass_ratio,
             "raw_weight": raw_weight,
@@ -105,6 +144,7 @@ def calculate_audit_score(evaluations: List[EvaluationResult]) -> AuditScoreRepo
             failed_count=stats["failed"],
             not_applicable_count=stats["not_applicable"],
             applicable=stats["applicable"],
+            not_evaluated_count=stats["not_evaluated"],
         )
 
     # If completely empty or no applicable rules, score defaults to 100
@@ -131,4 +171,6 @@ def calculate_audit_score(evaluations: List[EvaluationResult]) -> AuditScoreRepo
         critical_issues_count=critical_count,
         warning_issues_count=warning_count,
         info_issues_count=info_count,
+        not_evaluated_count=sum(1 for r in evaluations if r.status == RuleStatus.NOT_EVALUATED),
+        coverage=build_coverage(evaluations),
     )

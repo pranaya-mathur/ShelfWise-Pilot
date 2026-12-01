@@ -1063,6 +1063,109 @@ export async function listSyncRuns(dataSourceId?: string, limit = 25): Promise<S
   return request(`/sync/runs?${sp.toString()}`);
 }
 
+// ----------------------------------------------------------------------------
+// Batch C: audit rule packs + SEO intelligence
+// ----------------------------------------------------------------------------
+export interface AuditCoverage {
+  total_rules: number;
+  evaluated: number;
+  not_evaluated: number;
+  not_applicable: number;
+  applicable: number;
+  evaluated_ratio: number;
+  by_area: Record<string, { pass: number; fail: number; not_applicable: number; not_evaluated: number }>;
+  missing_inputs: Record<string, number>;
+}
+
+export interface AuditRunV2 {
+  id: string;
+  rule_set_version: string;
+  status: string;
+  created_at: string;
+  summary_scores: {
+    overall_score?: number;
+    items_evaluated?: number;
+    rule_set_version?: string;
+    coverage?: AuditCoverage;
+    pack_distribution?: Record<string, number>;
+    issues_summary?: { critical: number; warning: number; info: number };
+    dimension_scores?: Record<string, number>;
+  };
+}
+
+export interface AuditRuleDef {
+  rule_id: string;
+  dimension: string;
+  severity: string;
+  version: string;
+  description: string;
+  area?: string | null;
+  pack?: string | null;
+}
+
+export interface AuditPack {
+  pack: string;
+  keywords: string[];
+  required: { rule: string; label: string; aliases: string[]; severity: string }[];
+}
+
+export interface SeoRecommendation {
+  rule_id: string;
+  severity: string;
+  field: string;
+  finding: string;
+  evidence: string;
+  action: string;
+  suggested_value?: string | null;
+}
+
+export interface SeoOverview {
+  products_analyzed: number;
+  average_score: number | null;
+  top_issues: { rule_id: string; products_affected: number }[];
+  missing_inputs: Record<string, number>;
+  lowest_scoring: { product_id: string; sku: string; score: number | null; issues: number }[];
+  search_volume: null;
+  data_limits: string;
+}
+
+export interface SeoProductAudit {
+  product_id: string;
+  sku: string;
+  title?: string;
+  score: number | null;
+  checks_evaluated: number;
+  checks_passed: number;
+  checks_not_evaluated: number;
+  not_evaluated: { rule_id: string; missing_inputs: string[] }[];
+  recommendations: SeoRecommendation[];
+  data_limits: string;
+}
+
+export async function runAuditWithRuleSet(ruleSetVersion: string): Promise<AuditRunV2> {
+  return request("/audits", { method: "POST", body: JSON.stringify({ rule_set_version: ruleSetVersion }) });
+}
+
+export async function getLatestAuditRun(): Promise<AuditRunV2 | null> {
+  return request("/audits/latest");
+}
+
+export async function listAuditRules(ruleSetVersion = "v2.0.0"): Promise<AuditRuleDef[]> {
+  return request(`/audits/rules?rule_set_version=${encodeURIComponent(ruleSetVersion)}`);
+}
+
+export async function getAuditPacks(): Promise<{ rule_set_version: string; packs: AuditPack[] }> {
+  return request("/audits/packs");
+}
+
+export async function getSeoOverview(): Promise<SeoOverview> {
+  return request("/seo/overview");
+}
+
+export async function getSeoProduct(productId: string): Promise<SeoProductAudit> {
+  return request(`/seo/products/${productId}`);
+}
+
 /** Convenience namespace used by newer commercial MVP components. */
 export const api = {
   getProductsWorkspace,
@@ -1081,4 +1184,10 @@ export const api = {
   createDataSource,
   triggerSync,
   listSyncRuns,
+  runAuditWithRuleSet,
+  getLatestAuditRun,
+  listAuditRules,
+  getAuditPacks,
+  getSeoOverview,
+  getSeoProduct,
 };

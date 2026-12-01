@@ -35,6 +35,8 @@ class RuleStatus(str, Enum):
     PASS = "PASS"
     FAIL = "FAIL"
     NOT_APPLICABLE = "NOT_APPLICABLE"
+    # v2: the rule applies but the inputs it needs were not captured. Never counted as PASS or FAIL.
+    NOT_EVALUATED = "NOT_EVALUATED"
 
 
 class EvaluationResult(BaseModel):
@@ -50,6 +52,10 @@ class EvaluationResult(BaseModel):
     evidence: str
     message: str
     rule_version: str = "v1.0.0"
+    # v2-only metadata (None/[] for v1 results so v1 output stays byte-identical in meaning)
+    area: Optional[str] = None
+    pack: Optional[str] = None
+    missing_inputs: List[str] = Field(default_factory=list)
 
 
 class BaseRule(ABC):
