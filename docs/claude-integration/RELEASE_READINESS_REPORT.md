@@ -1,6 +1,8 @@
-# Phase 4 Release Readiness — MCP-G1–G12
+# Phase 4 Release Readiness — MCP-G1–G12 (superseded by FINAL closure)
 
-Branch: `feature/shelfwise-claude-integration` (from `main` @ `de84d24`). **Not merged.**
+Branch: `fix/shelfwise-phase4-closure` (from `main` @ `bfe0d72`). **Not merged.**
+
+Authoritative closure gates and evidence: [`FINAL_CLOSURE_REPORT.md`](FINAL_CLOSURE_REPORT.md) (FINAL-G1–G8).
 
 | Gate | Meaning | Verdict |
 |---|---|---|
@@ -10,27 +12,26 @@ Branch: `feature/shelfwise-claude-integration` (from `main` @ `de84d24`). **Not 
 | MCP-G4 | OAuth AS PKCE S256 / DCR / resource metadata | **PASS** |
 | MCP-G5 | Tenant binding; soft tenancy forbidden on MCP | **PASS** |
 | MCP-G6 | Sixteen tools + envelopes + forbidden tools absent | **PASS** |
-| MCP-G7 | Async durable jobs + `get_job_status` | **PASS** |
+| MCP-G7 | Async durable jobs + `get_job_status` | **PASS** (queue + worker execution demonstrated) |
 | MCP-G8 | Governance / injection tests | **PASS** |
 | MCP-G9 | Skills + plugin package (no proprietary backend) | **PASS** (CLI validate pending) |
 | MCP-G10 | Live Claude HTTPS interoperability | **NOT_VALIDATED** (domain + account) |
-| MCP-G11 | External LIVE Orders/GA4/GSC/AI | **NOT_VALIDATED / INSUFFICIENT_PERMISSION / NOT_CONFIGURED** per inventory |
+| MCP-G11 | External LIVE Orders/GA4/GSC/AI | AI **LIVE_VERIFIED**; Orders/GA4/GSC owner-gated |
 | MCP-G12 | Deployment + submission packages ready for owner | **PASS** (checklists; no auto-submit) |
 
 ## Engineering verdict
 
-**CONDITIONAL PASS**
+**CONDITIONAL PASS** for production/listing; **PASS** for engineering closure of executable MCP + OAuth + commercial safety.
 
-Implementations and contract/protocol tests are green. Remaining blockers are external/owner-gated: approved HTTPS domain, Shopify `read_orders`, GA4/GSC credentials, Claude account reachability, and directory policy/contact assets.
+Remaining blockers are external/owner-gated: approved HTTPS domain, Shopify `read_orders`, GA4/GSC credentials, Claude account reachability, directory policy/contact assets, and API key rotation if previously exposed.
 
-## Checkpoint commits
+## Closure checkpoint commits
 
-| Batch | Commit message |
+| Item | Commit message |
 |---|---|
-| A | `feat(claude): Batch A — live inventory + real commercial connectors` |
-| B | `feat(claude): Batch B — MCP transport and OAuth` |
-| C | `feat(claude): Batch C — MCP tools, jobs, governance` |
-| D | `feat(claude): Batch D — Skills and plugin package` |
-| E | `feat(claude): Batch E — MCP protocol and Claude test evidence` |
-| F | `feat(claude): Batch F — release verification evidence` |
-| G | `feat(claude): Batch G — deployment and submission packages` |
+| CLOSE-001/002 | `fix(mcp): CLOSE-001/002 durable job dispatch and executable handlers` |
+| CLOSE-003 | `fix(oauth): CLOSE-003 live membership, atomic tokens, safe authorize UI` |
+| CLOSE-004 | `fix(commercial): CLOSE-004 seal credentials and single-path sync` |
+| CLOSE-005 | `fix(mcp): CLOSE-005 enrich all sixteen tool response contracts` |
+| CLOSE-006 | `fix(mcp): CLOSE-006 independent Streamable HTTP interoperability` |
+| CLOSE-007/008 | See git log on `fix/shelfwise-phase4-closure` |

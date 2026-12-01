@@ -1,5 +1,7 @@
 # Deployment Runbook — Claude MCP (SW-064)
 
+Working branch for Phase 4 closure: `fix/shelfwise-phase4-closure` (baseline `bfe0d72`). Consolidated evidence: `FINAL_CLOSURE_REPORT.md`.
+
 Do **not** auto-deploy from this branch. Owner approval required for domain, DNS, and directory listing.
 
 ## Prerequisites
