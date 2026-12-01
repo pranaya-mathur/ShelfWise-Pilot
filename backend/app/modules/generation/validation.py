@@ -13,6 +13,7 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from pydantic import ValidationError
 
+from app.modules.generation.field_registry import check_field_constraints, get_capability
 from app.modules.generation.schemas import FieldProposal, SuggestionStructuredOutput
 
 BANNED_KEYWORDS = [
@@ -94,6 +95,7 @@ class MultiStageValidationEngine:
         cls,
         raw_output: Dict[str, Any],
         source_snapshot: Dict[str, Any],
+        brand_policy: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         gate_results: Dict[str, Dict[str, Any]] = {}
         rejection_reasons: List[str] = []
@@ -107,6 +109,25 @@ class MultiStageValidationEngine:
                 "message": "Output conforms strictly to SuggestionStructuredOutput schema",
                 "proposals_count": len(parsed_output.proposals),
             }
+            # SW-024: per-field capability constraints (length / item limits) for expanded fields
+            constraint_problems: List[str] = []
+            for _p in parsed_output.proposals:
+                constraint_problems.extend(check_field_constraints(_p.field, _p.proposed_text))
+            if constraint_problems:
+                gate_results["gate_1_schema"] = {
+                    "passed": False,
+                    "message": "Field capability constraints violated",
+                    "violations": constraint_problems,
+                }
+                rejection_reasons.extend(constraint_problems)
+                return {
+                    "passed_all": False,
+                    "status": "BLOCKED",
+                    "gates": gate_results,
+                    "reasons": rejection_reasons,
+                    "claim_evidence": [],
+                    "parsed_output": parsed_output.model_dump(),
+                }
         except ValidationError as e:
             error_details = e.errors()
             rejection_reasons.append(
@@ -151,17 +172,36 @@ class MultiStageValidationEngine:
                     f"Field '{proposal.field}' contains instruction-like (prompt-injection) content"
                 )
 
-        if banned_found:
+        # SW-026: merchant brand policy (additive to, never replacing, the system rules above)
+        policy_found: List[str] = []
+        if brand_policy:
+            from app.modules.knowledge.policy import policy_violations
+
+            for proposal in parsed_output.proposals:
+                policy_found.extend(policy_violations(proposal.field, proposal.proposed_text, brand_policy))
+        policy_meta = (
+            {
+                "policy_version_id": str(brand_policy.get("policy_version_id")),
+                "sources": brand_policy.get("sources"),
+                "hash": brand_policy.get("hash"),
+            }
+            if brand_policy
+            else None
+        )
+
+        if banned_found or policy_found:
             gate_results["gate_2_policy"] = {
                 "passed": False,
-                "message": "Policy violation: banned keywords detected",
-                "violations": banned_found,
+                "message": "Policy violation: banned keywords detected" if banned_found else "Brand policy violation",
+                "violations": banned_found + policy_found,
+                "brand_policy": policy_meta,
             }
-            rejection_reasons.extend(banned_found)
+            rejection_reasons.extend(banned_found + policy_found)
         else:
             gate_results["gate_2_policy"] = {
                 "passed": True,
                 "message": "Passed banned keywords and policy assertions",
+                "brand_policy": policy_meta,
             }
 
         # Gate 3 — metrics (every match independently)
@@ -274,6 +314,7 @@ class MultiStageValidationEngine:
         *,
         supported_by: Optional[Dict[str, List[str]]] = None,
         approved_fields: Optional[Iterable[str]] = None,
+        brand_policy: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Revalidate final effective field texts (AI or human-edited) using Gates 2–4.
@@ -302,7 +343,7 @@ class MultiStageValidationEngine:
         unauthorized: List[str] = []
         for field, text in field_texts.items():
             field_l = field.lower().strip()
-            if field_l not in ("title", "description"):
+            if get_capability(field_l) is None:  # SW-024: registry-driven (title/description + expanded fields)
                 unauthorized.append(field_l)
                 continue
             if field_l not in allowed:
@@ -362,7 +403,7 @@ class MultiStageValidationEngine:
             "proposals": proposals,
             "warnings": [],
         }
-        return cls.validate_suggestion(raw, source_snapshot)
+        return cls.validate_suggestion(raw, source_snapshot, brand_policy=brand_policy)
 
     @staticmethod
     def _build_source_corpus(source_snapshot: Dict[str, Any]) -> str:

@@ -118,6 +118,23 @@ class ShopifyWritebackEngine:
             )
         changeset, product = cs_row
 
+        # SW-024: Shopify writeback stays restricted to mapped fields. Expanded fields (seo_title,
+        # tags, ...) may be approved/exported but are NOT silently dropped or half-published.
+        from app.modules.generation.field_registry import get_capability
+
+        unmapped = sorted(
+            f for f in (changeset.applied_patch or {})
+            if not (get_capability(f) and get_capability(f).shopify_writable)
+        )
+        if unmapped:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Changeset contains fields that cannot be written to Shopify: {unmapped}. "
+                    "Export them via CSV or approve a separate title/description changeset."
+                ),
+            )
+
         # 2. Durable idempotency
         idem_decision = None
         if idempotency_key:

@@ -3,6 +3,8 @@ from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
 
+from app.modules.generation.schemas import ProposalField
+
 
 class ReviewDecisionCreate(BaseModel):
     """
@@ -13,7 +15,7 @@ class ReviewDecisionCreate(BaseModel):
         ...,
         description="Reviewer action: APPROVE (accepts suggested text), REJECT, or EDIT_AND_APPROVE",
     )
-    approved_fields: List[Literal["title", "description"]] = Field(
+    approved_fields: List[ProposalField] = Field(
         default_factory=lambda: ["title", "description"],
         description="Granular field list to approve (e.g. approve title only, or both)",
     )
@@ -42,7 +44,7 @@ class BulkDecisionCreate(BaseModel):
         ...,
         description="Batch action to apply across all specified suggestions",
     )
-    approved_fields: List[Literal["title", "description"]] = Field(
+    approved_fields: List[ProposalField] = Field(
         default_factory=lambda: ["title", "description"],
     )
     rejection_reason: Optional[str] = Field(
@@ -94,6 +96,8 @@ class ApprovedChangesetResponse(BaseModel):
     status: str
     created_at: datetime
     updated_at: datetime
+    brand_policy_version_id: Optional[uuid.UUID] = None
+    policy_meta: Optional[Dict[str, Any]] = None
 
     model_config = {"from_attributes": True}
 

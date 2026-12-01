@@ -134,6 +134,11 @@ class ApprovedChangeset(Base, TimestampMixin):
         onupdate=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+    # SW-026: brand policy version the final patch was validated against (None = no policy active)
+    brand_policy_version_id: Mapped[Optional[uuid.UUID]] = mapped_column(Uuid, nullable=True, index=True)
+    policy_meta: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), nullable=True
+    )
 
     # Relationships
     product: Mapped["Product"] = relationship("Product")  # type: ignore[name-defined]

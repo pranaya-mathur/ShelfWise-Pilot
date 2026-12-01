@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import {
   SuggestionItem,
+  AiFieldName,
   UsageSummary,
   ReviewSummary,
   submitReviewDecision,
@@ -103,6 +104,18 @@ function computeWordDiff(original: string, proposed: string): {
   return { originalDiff, proposedDiff };
 }
 
+const FIELD_LABELS: Record<string, string> = {
+  title: "Product Title",
+  description: "Description",
+  seo_title: "SEO Title",
+  meta_description: "Meta Description",
+  bullet_points: "Bullet Points",
+  tags: "Tags",
+  image_alt_text: "Image Alt Text",
+};
+const fieldLabel = (f: string): string => FIELD_LABELS[f] || f;
+const isCoreField = (f: string): boolean => f === "title" || f === "description";
+
 export default function SuggestionQueue({
   suggestions,
   usageSummary,
@@ -160,15 +173,13 @@ export default function SuggestionQueue({
     }));
   };
 
-  const getFieldsToApprove = (sugg: SuggestionItem): ("title" | "description")[] => {
+  const getFieldsToApprove = (sugg: SuggestionItem): AiFieldName[] => {
     const userSel = selectedFields[sugg.id];
     if (!userSel) {
       return sugg.proposed_patch?.proposals?.map((p) => p.field) || ["title", "description"];
     }
-    const toApprove: ("title" | "description")[] = [];
-    if (userSel.title) toApprove.push("title");
-    if (userSel.description) toApprove.push("description");
-    return toApprove;
+    const proposed = (sugg.proposed_patch?.proposals || []).map((p) => p.field);
+    return proposed.filter((f) => userSel[f] ?? true);
   };
 
   const handleApprove = async (sugg: SuggestionItem) => {
@@ -640,12 +651,12 @@ export default function SuggestionQueue({
                                   checked={isFieldSelected}
                                   onChange={() => toggleField(item.id, prop.field)}
                                   className="w-4 h-4 rounded bg-white dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-emerald-600 focus:ring-0 cursor-pointer accent-emerald-600"
-                                  title={`Check to approve ${isTitle ? "Title" : "Description"}`}
+                                  title={`Check to approve ${fieldLabel(prop.field)}`}
                                 />
                               )}
                               <span className="text-xs font-bold uppercase tracking-wider text-emerald-700 dark:text-emerald-400 flex items-center space-x-1.5">
                                 <Sparkles className="w-3.5 h-3.5 text-emerald-500" />
-                                <span>Suggested {isTitle ? "Product Title" : "Description"}</span>
+                                <span>Suggested {isTitle ? "Product Title" : fieldLabel(prop.field)}</span>
                               </span>
                             </div>
 
@@ -660,7 +671,12 @@ export default function SuggestionQueue({
                           </div>
 
                           {/* Editable Textbox Mode */}
-                          {editState.editing ? (
+                          {editState.editing && !isCoreField(prop.field) ? (
+                            <p className="text-xs text-slate-500 whitespace-pre-line">
+                              {prop.proposed_text}
+                              {"\n"}(Expanded fields are approved as proposed; edit only applies to title and description.)
+                            </p>
+                          ) : editState.editing ? (
                             <div className="space-y-1.5">
                               <label className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                                 Edit {isTitle ? "Title" : "Description"}:

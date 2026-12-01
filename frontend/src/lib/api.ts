@@ -487,7 +487,7 @@ export async function processUrlImportNow(
 // ---------------------------------------------------------------------------
 
 export interface FieldProposal {
-  field: "title" | "description";
+  field: AiFieldName;
   proposed_text: string;
   supported_by?: string[];
   rationale?: string;
@@ -531,15 +531,28 @@ export async function fetchSuggestions(
   return request<SuggestionItem[]>(`/suggestions${qs}`);
 }
 
+export type AiFieldName =
+  | "title"
+  | "description"
+  | "seo_title"
+  | "meta_description"
+  | "bullet_points"
+  | "tags"
+  | "image_alt_text";
+
 export async function generateSuggestions(
   forceRegenerate = false,
-  maxItems = 25
+  maxItems = 25,
+  fields?: AiFieldName[],
+  productIds?: string[]
 ): Promise<unknown> {
   return request("/suggestions/generate", {
     method: "POST",
     body: JSON.stringify({
       max_items: maxItems,
       force_regenerate: forceRegenerate,
+      ...(fields && fields.length ? { fields } : {}),
+      ...(productIds && productIds.length ? { product_ids: productIds } : {}),
     }),
   });
 }
@@ -564,7 +577,7 @@ export interface ReviewSummary {
 
 export interface ReviewDecisionPayload {
   decision: "APPROVE" | "REJECT" | "EDIT_AND_APPROVE";
-  approved_fields?: Array<"title" | "description">;
+  approved_fields?: AiFieldName[];
   custom_edits?: Record<string, string>;
   rejection_reason?: string;
 }
@@ -1166,6 +1179,168 @@ export async function getSeoProduct(productId: string): Promise<SeoProductAudit>
   return request(`/seo/products/${productId}`);
 }
 
+// ---------------------------------------------------------------------------
+// Product knowledge, brand policy, AI field registry (Batch D)
+// ---------------------------------------------------------------------------
+
+export interface EvidenceOut {
+  id: string;
+  product_id: string;
+  attribute: string;
+  value: string;
+  source_type: string;
+  source_ref: string;
+  quote?: string | null;
+  status: "ACTIVE" | "CONFLICTED" | "SUPERSEDED" | "REJECTED";
+  conflict_group?: string | null;
+  conflicts_with_snapshot: boolean;
+  resolution_note?: string | null;
+  resolved_by?: string | null;
+  created_by?: string | null;
+  created_at: string;
+  deduplicated?: boolean;
+}
+
+export interface EvidenceConflictGroup {
+  conflict_group: string;
+  product_id: string;
+  attribute: string;
+  conflicts_with_snapshot: boolean;
+  evidence: EvidenceOut[];
+}
+
+export interface PdfExtractionOut {
+  extraction: { status: string; pages: number; chars: number; message: string; ocr_supported: false };
+  evidence: EvidenceOut[];
+}
+
+export interface PolicyRulesIn {
+  banned_terms?: string[];
+  forbidden_claims?: string[];
+  required_title_terms?: string[];
+  preferred_terms?: string[];
+  allowed_terms?: string[];
+  tone?: string | null;
+  max_title_length?: number | null;
+  notes?: string | null;
+}
+
+export interface BrandPolicyOut {
+  id: string;
+  name: string;
+  scope: "org" | "store";
+  store_id?: string | null;
+  status: string;
+  current_version: number;
+  current_version_id?: string | null;
+  rules: PolicyRulesIn;
+  content_hash?: string | null;
+  created_at: string;
+}
+
+export interface BrandPolicyVersionOut {
+  id: string;
+  version: number;
+  rules: PolicyRulesIn;
+  content_hash: string;
+  change_note?: string | null;
+  created_by?: string | null;
+  created_at: string;
+}
+
+export interface EffectivePolicyOut {
+  effective: (PolicyRulesIn & {
+    policy_version_id: string;
+    ignored_overrides: { term: string; scope: string; reason: string }[];
+    sources: { scope: string; policy_id: string; version_id: string; version: number }[];
+  }) | null;
+  system_banned_terms: string[];
+  precedence: string[];
+}
+
+export interface AiFieldCapability {
+  name: AiFieldName;
+  label: string;
+  kind: string;
+  shopify_writable: boolean;
+  shopify_target?: string | null;
+  max_len?: number | null;
+  max_items?: number | null;
+  max_item_len?: number | null;
+  format: string;
+  note?: string;
+}
+
+export async function listProductEvidence(productId: string, status?: string): Promise<EvidenceOut[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return request(`/evidence/products/${productId}${qs}`);
+}
+
+export async function addProductEvidence(
+  productId: string,
+  body: { attribute: string; value: string; source_type?: string; source_ref?: string; quote?: string }
+): Promise<EvidenceOut> {
+  return request(`/evidence/products/${productId}`, { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function uploadEvidencePdf(productId: string, file: File): Promise<PdfExtractionOut> {
+  const fd = new FormData();
+  fd.append("file", file);
+  return request(`/evidence/products/${productId}/pdf`, { method: "POST", body: fd });
+}
+
+export async function listEvidenceConflicts(): Promise<EvidenceConflictGroup[]> {
+  return request("/evidence/conflicts");
+}
+
+export async function resolveEvidenceConflict(
+  evidenceId: string,
+  decision: "accept" | "reject",
+  note: string
+): Promise<EvidenceOut> {
+  return request(`/evidence/${evidenceId}/resolve`, { method: "POST", body: JSON.stringify({ decision, note }) });
+}
+
+export async function listBrandPolicies(includeArchived = false): Promise<BrandPolicyOut[]> {
+  return request(`/brand-policies${includeArchived ? "?include_archived=true" : ""}`);
+}
+
+export async function createBrandPolicy(body: {
+  name: string;
+  store_id?: string | null;
+  rules: PolicyRulesIn;
+  change_note?: string;
+}): Promise<BrandPolicyOut> {
+  return request("/brand-policies", { method: "POST", body: JSON.stringify(body) });
+}
+
+export async function addBrandPolicyVersion(
+  policyId: string,
+  rules: PolicyRulesIn,
+  changeNote?: string
+): Promise<BrandPolicyOut> {
+  return request(`/brand-policies/${policyId}/versions`, {
+    method: "POST",
+    body: JSON.stringify({ rules, change_note: changeNote }),
+  });
+}
+
+export async function listBrandPolicyVersions(policyId: string): Promise<BrandPolicyVersionOut[]> {
+  return request(`/brand-policies/${policyId}/versions`);
+}
+
+export async function archiveBrandPolicy(policyId: string): Promise<{ id: string; status: string }> {
+  return request(`/brand-policies/${policyId}/archive`, { method: "POST" });
+}
+
+export async function getEffectivePolicy(storeId?: string): Promise<EffectivePolicyOut> {
+  return request(`/brand-policies/effective${storeId ? `?store_id=${storeId}` : ""}`);
+}
+
+export async function listAiFields(): Promise<{ fields: AiFieldCapability[]; writeback_note: string }> {
+  return request("/ai/fields");
+}
+
 /** Convenience namespace used by newer commercial MVP components. */
 export const api = {
   getProductsWorkspace,
@@ -1190,4 +1365,18 @@ export const api = {
   getAuditPacks,
   getSeoOverview,
   getSeoProduct,
+  listProductEvidence,
+  addProductEvidence,
+  uploadEvidencePdf,
+  listEvidenceConflicts,
+  resolveEvidenceConflict,
+  listBrandPolicies,
+  createBrandPolicy,
+  addBrandPolicyVersion,
+  listBrandPolicyVersions,
+  archiveBrandPolicy,
+  getEffectivePolicy,
+  listAiFields,
+  generateSuggestions,
+  fetchSuggestions,
 };

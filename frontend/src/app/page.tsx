@@ -16,6 +16,9 @@ import ProductCatalog from "@/components/ProductCatalog";
 import JobCenter from "@/components/JobCenter";
 import DataSourcesWorkspace from "@/components/DataSourcesWorkspace";
 import CatalogAuditWorkspace from "@/components/CatalogAuditWorkspace";
+import AiOptimization from "@/components/AiOptimization";
+import ProductKnowledge from "@/components/ProductKnowledge";
+import BrandPolicies from "@/components/BrandPolicies";
 import SeoIntelligence from "@/components/SeoIntelligence";
 import {
   ArrowRight,
@@ -213,6 +216,21 @@ export default function Home() {
           title: "SEO Intelligence",
           desc: "On-page SEO audit and grounded recommendations from your stored product data (no search-volume estimates).",
         };
+      case "optimize":
+        return {
+          title: "AI Optimization",
+          desc: "Generate grounded improvements for title, description, SEO title, meta description, bullets, tags and alt text.",
+        };
+      case "knowledge":
+        return {
+          title: "Product Knowledge",
+          desc: "Attach evidence (manual facts, text PDFs) to products and resolve conflicting facts before AI uses them.",
+        };
+      case "policies":
+        return {
+          title: "Brand Policies",
+          desc: "Versioned brand rules applied to every AI proposal, always beneath system safety rules.",
+        };
       case "review":
         return {
           title: "Review & Approve Improvements",
@@ -394,6 +412,9 @@ export default function Home() {
           {activeTab === "catalog" && <ProductCatalog />}
           {activeTab === "jobs" && <JobCenter />}
           {activeTab === "seo" && <SeoIntelligence />}
+          {activeTab === "optimize" && <AiOptimization />}
+          {activeTab === "knowledge" && <ProductKnowledge />}
+          {activeTab === "policies" && <BrandPolicies />}
 
           {activeTab === "dashboard" && (
             <div className="space-y-6">

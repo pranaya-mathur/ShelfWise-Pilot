@@ -46,6 +46,9 @@ class MockLLMAdapter(LLMAdapter):
         orig_title_match = re.search(r"ORIGINAL TITLE:\s*([^\n\r]+)", user_prompt)
         orig_title = orig_title_match.group(1).strip() if orig_title_match else ""
 
+        target_match = re.search(r"TARGET FIELDS:\s*([^\n\r]+)", user_prompt)
+        target_fields = [f.strip() for f in target_match.group(1).split(",")] if target_match else ["title", "description"]
+
         # Check for edge case simulation tags in prompt (for automated testing)
         simulate_banned_term = "[SIMULATE_BANNED_TERM]" in user_prompt
         simulate_hallucination = "[SIMULATE_HALLUCINATION]" in user_prompt
@@ -123,6 +126,53 @@ class MockLLMAdapter(LLMAdapter):
                 "rationale": "Structured professional product overview strictly grounded in verified supplier attributes",
                 "review_required": True,
             })
+
+        # Expanded fields (SW-024): built ONLY from the verified facts surfaced in the prompt.
+        if not (simulate_empty_proposals or simulate_banned_term or simulate_hallucination):
+            base_title = next((p["proposed_text"] for p in proposals if p["field"] == "title"), "")
+            facts_support = [k for k, v in (("brand", brand), ("model", model), ("category", category), ("material", material)) if v]
+            if "seo_title" in target_fields and (brand or orig_title):
+                text = (f"{orig_title} | {brand}" if brand and orig_title else (orig_title or brand))[:70]
+                if len(text) >= 5:
+                    proposals.append({
+                        "field": "seo_title", "proposed_text": text, "supported_by": facts_support or ["brand"],
+                        "rationale": "SEO title assembled from existing title and brand", "review_required": True,
+                    })
+            if "meta_description" in target_fields and (brand or category):
+                bits = [b for b in (f"{brand} {category}".strip(), f"Model {model}" if model else "", f"Made of {material}" if material else "") if b]
+                text = (". ".join(bits) + ".")[:320]
+                if len(text) >= 20:
+                    proposals.append({
+                        "field": "meta_description", "proposed_text": text, "supported_by": facts_support or ["brand"],
+                        "rationale": "Meta description restating verified facts only", "review_required": True,
+                    })
+            if "bullet_points" in target_fields:
+                bullets = [b for b in (f"Brand: {brand}" if brand else "", f"Model: {model}" if model else "", f"Material: {material}" if material else "", f"Dimensions: {dimensions}" if dimensions else "") if b]
+                if bullets:
+                    proposals.append({
+                        "field": "bullet_points", "proposed_text": "\n".join(bullets), "supported_by": facts_support or ["brand"],
+                        "rationale": "Bullets restating verified specifications", "review_required": True,
+                    })
+            if "tags" in target_fields:
+                tag_src = [t for t in (brand, category, material) if t]
+                tags = []
+                for t in tag_src:
+                    t = re.sub(r"[^A-Za-z0-9 \-]", "", t).strip()
+                    if t and t.lower() not in [x.lower() for x in tags]:
+                        tags.append(t)
+                if tags:
+                    proposals.append({
+                        "field": "tags", "proposed_text": ", ".join(tags), "supported_by": facts_support or ["brand"],
+                        "rationale": "Tags derived from brand, category and material", "review_required": True,
+                    })
+            if "image_alt_text" in target_fields and (base_title or orig_title):
+                alt = (orig_title or base_title)[:120]
+                proposals.append({
+                    "field": "image_alt_text", "proposed_text": alt, "supported_by": facts_support or ["brand"],
+                    "rationale": "Alt text restating the product title", "review_required": True,
+                })
+            # honour the requested field set (title/description are default, kept for regression)
+            proposals = [p for p in proposals if p["field"] in target_fields]
 
         duration = max(round(time.perf_counter() - start_time, 4), 0.001)
         prompt_tokens = len(user_prompt.split()) + 40

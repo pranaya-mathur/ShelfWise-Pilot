@@ -82,8 +82,12 @@ def _variant_dicts(product: Product) -> Optional[List[Dict[str, Any]]]:
     return out
 
 
-def _build_context(product: Product, snapshot: Dict[str, Any]) -> Dict[str, Any]:
+def _build_context(
+    product: Product, snapshot: Dict[str, Any], brand_policy: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     ctx: Dict[str, Any] = {}
+    if brand_policy:
+        ctx["brand_policy"] = brand_policy
     variants = _variant_dicts(product)
     if variants is not None:
         ctx["variants"] = variants
@@ -195,6 +199,7 @@ async def execute_audit_run(
     missing_specifications = 0
     coverage_agg: Dict[str, Any] = {}
     pack_counts: Dict[str, int] = {}
+    policy_by_store: Dict[Optional[uuid.UUID], Optional[Dict[str, Any]]] = {}
     now_ts = datetime.now(timezone.utc)
 
     for product in products:
@@ -223,7 +228,15 @@ async def execute_audit_run(
             version_id = version.id
 
         # Run deterministic evaluation
-        context = _build_context(product, snapshot) if rule_set_version == RULE_SET_VERSION_V2 else None
+        context = None
+        if rule_set_version == RULE_SET_VERSION_V2:
+            if product.store_id not in policy_by_store:
+                from app.modules.knowledge.policy import resolve_effective_policy
+
+                policy_by_store[product.store_id] = await resolve_effective_policy(
+                    db, org_id=org_id, store_id=product.store_id
+                )
+            context = _build_context(product, snapshot, policy_by_store[product.store_id])
         score_report, evaluations = audit_snapshot_sync(snapshot, rule_set_version, context)
 
         # Dimension score dictionary for DB JSONB

@@ -14,6 +14,9 @@ import {
   Package,
   ListTodo,
   Search,
+  BookOpen,
+  Scale,
+  Wand2,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -94,6 +97,27 @@ export default function Sidebar({
       id: "seo",
       label: "SEO Intelligence",
       icon: Search,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "optimize",
+      label: "AI Optimization",
+      icon: Wand2,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "knowledge",
+      label: "Product Knowledge",
+      icon: BookOpen,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "policies",
+      label: "Brand Policies",
+      icon: Scale,
       badge: null,
       highlightBadge: false,
     },

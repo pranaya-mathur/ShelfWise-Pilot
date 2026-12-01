@@ -654,5 +654,32 @@ def _contact(v: ProductView) -> Out:
     return bad("description", m.group(0)[:40], "Contact details belong outside product copy.") if m else ok("description", "")
 
 
+@rule("brand_policy_banned_terms", "policy", C, "Product copy avoids merchant brand-policy banned terms and forbidden claims.")
+def _brand_policy_banned(v: ProductView) -> Out:
+    from app.modules.knowledge.policy import policy_violations
+
+    pol = v.ctx.get("brand_policy")
+    if not pol:
+        return ne("brand_policy", "brand_policy", msg="No active brand policy; nothing to evaluate against.")
+    hits = policy_violations("title", v.title, {**pol, "required_title_terms": [], "max_title_length": None})
+    hits += policy_violations("description", v.description, {**pol, "required_title_terms": [], "max_title_length": None})
+    return bad("description", "; ".join(hits)[:300], hits[0]) if hits else ok("description", "")
+
+
+@rule("brand_policy_title_requirements", "policy", W, "Title meets brand-policy required terms and maximum length.")
+def _brand_policy_title(v: ProductView) -> Out:
+    from app.modules.knowledge.policy import policy_violations
+
+    pol = v.ctx.get("brand_policy")
+    if not pol:
+        return ne("brand_policy", "brand_policy", msg="No active brand policy; nothing to evaluate against.")
+    if not pol.get("required_title_terms") and not pol.get("max_title_length"):
+        return na("title", "Brand policy defines no title requirements.")
+    if not v.title:
+        return ne("title", "title")
+    hits = policy_violations("title", v.title, {"required_title_terms": pol.get("required_title_terms", []), "max_title_length": pol.get("max_title_length")})
+    return bad("title", "; ".join(hits)[:300], hits[0]) if hits else ok("title", "")
+
+
 def common_rule_specs() -> List[RuleSpec]:
     return list(_RULES)

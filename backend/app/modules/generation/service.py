@@ -227,13 +227,24 @@ class GenerationService:
                 if existing_sugg:
                     continue
 
+            # SW-025/026: evidence-merged grounding snapshot + effective brand policy (pinned to the suggestion)
+            from app.modules.knowledge.evidence import build_grounding_snapshot
+            from app.modules.knowledge.policy import resolve_effective_policy
+
+            grounding_snapshot, evidence_meta = await build_grounding_snapshot(
+                db, org_id=org_id, product_id=prod.id, snapshot=version.source_snapshot
+            )
+            brand_policy = await resolve_effective_policy(db, org_id=org_id, store_id=prod.store_id)
+
             # 3. Build Grounded Prompt
             system_prompt, user_prompt = build_generation_prompt(
                 product_version_id=str(version.id),
                 sku=prod.sku,
                 category=prod.category,
-                source_snapshot=version.source_snapshot,
+                source_snapshot=grounding_snapshot,
                 issues=active_issues,
+                target_fields=request.fields,
+                brand_policy=brand_policy,
             )
 
             # 4. Invoke LLM Adapter
@@ -257,7 +268,8 @@ class GenerationService:
             # 5. Execute 4 Programmatic Validation Gates
             validation_res = MultiStageValidationEngine.validate_suggestion(
                 raw_output=raw_output,
-                source_snapshot=version.source_snapshot,
+                source_snapshot=grounding_snapshot,
+                brand_policy=brand_policy,
             )
 
             if validation_res["status"] == "PENDING_REVIEW":
@@ -274,6 +286,17 @@ class GenerationService:
                 "warnings": parsed.get("warnings") or raw_output.get("warnings", []),
                 "reasons": validation_res.get("reasons", []),
                 "claim_evidence": validation_res.get("claim_evidence", []),
+                "brand_policy": (
+                    {
+                        "policy_version_id": str(brand_policy.get("policy_version_id")),
+                        "hash": brand_policy.get("hash"),
+                        "sources": brand_policy.get("sources"),
+                    }
+                    if brand_policy
+                    else None
+                ),
+                "evidence": evidence_meta,
+                "requested_fields": list(request.fields or ["title", "description"]),
             }
 
             suggestion = Suggestion(
@@ -287,6 +310,8 @@ class GenerationService:
                     "reasons": validation_res.get("reasons", []),
                     "passed_all": validation_res.get("passed_all"),
                     "status": validation_res.get("status"),
+                    "brand_policy": proposed_patch["brand_policy"],
+                    "evidence": evidence_meta,
                 },
                 status=validation_res["status"],
             )

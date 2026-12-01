@@ -20,10 +20,13 @@ UNIT_ALIASES = {
     "mp": "mp", "fps": "fps", "rpm": "rpm", "psi": "psi", "bar": "bar", "cm": "cm", "mm": "mm",
     "m": "m", "inch": "in", "inches": "in", "in": "in", "ft": "ft", "lbs": "lb", "lb": "lb",
     "kg": "kg", "g": "g", "oz": "oz",
+    # durations (battery life / warranty claims) — SW-024
+    "hour": "hr", "hours": "hr", "hr": "hr", "hrs": "hr",
+    "year": "yr", "years": "yr", "month": "mo", "months": "mo", "day": "day", "days": "day",
 }
 
 METRIC_PATTERN = re.compile(
-    r"\b(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>w|watts?|mah|v|volts?|hz|khz|ghz|gb|tb|mb|k|mp|fps|rpm|psi|bar|cm|mm|m|inches|inch|in|ft|lbs|lb|kg|g|oz)\b",
+    r"\b(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>w|watts?|mah|v|volts?|hz|khz|ghz|gb|tb|mb|k|mp|fps|rpm|psi|bar|cm|mm|m|inches|inch|in|ft|lbs|lb|kg|g|oz|hours?|hrs?|years?|months?|days?)\b",
     re.IGNORECASE,
 )
 

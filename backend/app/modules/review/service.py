@@ -19,6 +19,17 @@ from app.modules.review.schemas import (
 from app.modules.review.invariants import ChangeSetInvariantEngine
 
 
+def _policy_meta(policy: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not policy:
+        return None
+    return {
+        "policy_version_id": str(policy.get("policy_version_id")),
+        "hash": policy.get("hash"),
+        "sources": policy.get("sources"),
+        "ignored_overrides": policy.get("ignored_overrides"),
+    }
+
+
 class ReviewService:
     """
     Production-grade review decision state machine and changeset manager.
@@ -155,6 +166,7 @@ class ReviewService:
         source_version_hash = ChangeSetInvariantEngine.compute_canonical_hash(version.source_snapshot)
         applied_patch: Dict[str, Any] = {}
         revalidation_meta: Optional[Dict[str, Any]] = None
+        effective_policy: Optional[Dict[str, Any]] = None
 
         # SW-003: revalidate final effective patch BEFORE any persistence
         if payload.decision in ("APPROVE", "EDIT_AND_APPROVE"):
@@ -179,11 +191,20 @@ class ReviewService:
                 field = str(prop.get("field", "")).lower()
                 support_map[field] = list(prop.get("supported_by") or [])
 
+            # SW-025/026: validate against evidence-merged facts and the CURRENT effective brand policy
+            from app.modules.knowledge.evidence import build_grounding_snapshot
+            from app.modules.knowledge.policy import resolve_effective_policy
+
+            grounding_snapshot, _evidence_meta = await build_grounding_snapshot(
+                db, org_id=org_id, product_id=product.id, snapshot=version.source_snapshot or {}
+            )
+            effective_policy = await resolve_effective_policy(db, org_id=org_id, store_id=product.store_id)
             revalidation = MultiStageValidationEngine.validate_field_texts(
                 applied_patch,
-                version.source_snapshot or {},
+                grounding_snapshot,
                 supported_by=support_map,
                 approved_fields=payload.approved_fields,
+                brand_policy=effective_policy,
             )
             revalidation_meta = {
                 "passed": revalidation["passed_all"],
@@ -248,6 +269,8 @@ class ReviewService:
                 existing_cs.suggestion_id = suggestion.id
                 existing_cs.review_decision_id = review_decision.id
                 existing_cs.applied_patch = applied_patch
+                existing_cs.brand_policy_version_id = effective_policy["policy_version_id"] if effective_policy else None
+                existing_cs.policy_meta = _policy_meta(effective_policy)
                 existing_cs.updated_at = datetime.now(timezone.utc)
                 changeset_id = existing_cs.id
             else:
@@ -260,6 +283,8 @@ class ReviewService:
                     review_decision_id=review_decision.id,
                     applied_patch=applied_patch,
                     status="PENDING_EXPORT",
+                    brand_policy_version_id=effective_policy["policy_version_id"] if effective_policy else None,
+                    policy_meta=_policy_meta(effective_policy),
                 )
                 db.add(new_changeset)
                 await db.flush()
@@ -366,6 +391,8 @@ class ReviewService:
                     status=cs.status,
                     created_at=cs.created_at,
                     updated_at=cs.updated_at,
+                    brand_policy_version_id=cs.brand_policy_version_id,
+                    policy_meta=cs.policy_meta,
                 )
             )
 
