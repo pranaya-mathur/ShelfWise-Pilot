@@ -8,9 +8,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.config import settings
 from app.core.database import get_async_db
 from app.core.queue import queue_service
 from app.modules.identity.dependencies import get_current_org_id
+from app.modules.identity.permissions import Permission, require_permission
 from app.modules.catalog.models import Store, CatalogImport, Product, ProductVersion
 from app.modules.catalog.schemas import (
     CatalogImportCreateRequest,
@@ -440,19 +442,25 @@ async def get_product_issues(
 async def seed_blueprint_demo_fixtures(
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_SEED_DEMO)),
 ):
     """
-    Seed Blueprint Page 8 & Page 13 representative product catalog into database:
-    - SKU-EB-001: Wireless Earbuds 123 (Audio / Electronics)
-    - SKU-TS-002: Classic Crewneck T-Shirt (Apparel)
-    - SKU-WT-003: Smart Fitness Watch V2 (Wearable Electronics)
-    - SKU-KB-004: Mechanical Gaming Keyboard (Computer Peripherals)
-    Computes cryptographic SHA-256 checksums and creates immutable ProductVersion snapshots.
+    Explicit local/demo fixture seed only (SW-009).
+    Disabled outside ENVIRONMENT=local to prevent merchant workspace contamination.
     """
+    if settings.ENVIRONMENT != "local":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                "Demo catalog seeding is only available in local development. "
+                "Import merchant CSV/URL data instead."
+            ),
+        )
     from app.modules.catalog.service import seed_catalog_fixtures_for_org
     created_ids = await seed_catalog_fixtures_for_org(db, org_id)
     return {
         "status": "seeded",
+        "data_mode": "demo",
         "seeded_products": len(created_ids),
         "product_ids": created_ids,
     }

@@ -9,6 +9,7 @@ import httpx
 from app.core.config import settings
 from app.core.database import get_async_db
 from app.modules.identity.dependencies import get_current_org_id
+from app.modules.identity.permissions import Permission, require_permission
 from app.modules.catalog.models import Store, Product
 from app.modules.delivery.shopify.crypto import encrypt_token, decrypt_token
 from app.modules.delivery.shopify.oauth import (
@@ -55,6 +56,7 @@ async def connect_shopify_store(
     payload: ShopifyConnectRequest,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.STORE_CONNECT)),
 ) -> ShopifyConnectResponse:
     try:
         shop_domain = validate_shop_domain(payload.shop_domain)
@@ -237,20 +239,11 @@ async def get_shopify_store_status(
     res = await db.execute(stmt)
     store = res.scalars().first()
     if not store:
-        if not settings.allow_shopify_mock:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="No Shopify store connected for this tenant. Connect a store first.",
-            )
-        store = Store(
-            org_id=org_id,
-            platform="shopify",
-            external_store_id="demo-acme-pilot.myshopify.com",
-            encrypted_credentials_ref=encrypt_token("mock_token_demo-acme-pilot.myshopify.com"),
+        # SW-009: Never auto-create demo Shopify stores on status GET.
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="No Shopify store connected for this tenant. Connect a store first.",
         )
-        db.add(store)
-        await db.commit()
-        await db.refresh(store)
 
     count_stmt = select(func.count(Product.id)).where(Product.store_id == store.id)
     count_res = await db.execute(count_stmt)
@@ -337,6 +330,7 @@ async def create_publish_job(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.PUBLISH_SHOPIFY)),
 ) -> PublishJobResponse:
     return await ShopifyWritebackEngine.execute_controlled_publish(
         db=db,

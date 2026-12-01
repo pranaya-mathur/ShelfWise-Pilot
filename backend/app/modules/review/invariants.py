@@ -1,6 +1,5 @@
-import hashlib
-import json
 from typing import Any, Dict, List, Optional
+from app.core.canonical import compute_content_fingerprint, compute_full_snapshot_hash
 from app.modules.catalog.models import Product, ProductVersion
 from app.modules.review.models import ApprovedChangeset
 from app.modules.review.schemas import ChangesetVerificationResult
@@ -15,11 +14,16 @@ class ChangeSetInvariantEngine:
     @staticmethod
     def compute_canonical_hash(snapshot: Dict[str, Any]) -> str:
         """
-        Computes deterministic SHA-256 canonical hash of the source snapshot dictionary.
-        Keys are sorted recursively with compact separators.
+        Computes deterministic SHA-256 content fingerprint of the source snapshot.
+        Delegates to the centralized canonical hasher (SW-005).
+        Uses content fingerprint (excludes volatile provenance) for version alignment.
         """
-        canonical_json = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), default=str)
-        return hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+        return compute_content_fingerprint(snapshot)
+
+    @staticmethod
+    def compute_full_hash(snapshot: Dict[str, Any]) -> str:
+        """Full snapshot hash including provenance metadata."""
+        return compute_full_snapshot_hash(snapshot)
 
     @classmethod
     def verify_changeset_invariants(

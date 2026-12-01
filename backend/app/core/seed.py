@@ -1,9 +1,8 @@
-import hashlib
-import json
 import logging
 import uuid
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.core.canonical import compute_content_fingerprint
 from app.core.database import sync_engine
 from app.modules.identity.models import Organization
 from app.modules.catalog.models import Store, Product, ProductVersion
@@ -150,9 +149,8 @@ def seed_database(db: Session) -> dict:
             db.add(prod)
             db.flush()
 
-            # Canonical SHA-256 Checksum
-            canonical_json = json.dumps(item["snapshot"], sort_keys=True)
-            checksum = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+            # Canonical SHA-256 content fingerprint (SW-005)
+            checksum = compute_content_fingerprint(item["snapshot"])
 
             version = ProductVersion(
                 id=uuid.uuid4(),

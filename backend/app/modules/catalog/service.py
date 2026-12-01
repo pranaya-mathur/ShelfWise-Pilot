@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.canonical import compute_content_fingerprint
 from app.core.config import settings
 from app.core.storage import storage_service
 from app.core.queue import queue_service
@@ -231,22 +232,19 @@ async def _persist_chunk_snapshots(
     quota_errors: List[Dict[str, Any]] = []
     persisted = 0
 
-    # Pre-fetch existing products for this org & store
+    # Pre-fetch existing products for this org & store (SW-006: store-scoped identity)
     stmt = (
         select(Product)
         .options(selectinload(Product.versions))
         .where(Product.org_id == catalog_import.org_id, Product.sku.in_(skus))
     )
+    if catalog_import.store_id:
+        stmt = stmt.where(Product.store_id == catalog_import.store_id)
     res = await db.execute(stmt)
     existing_products_map = {p.sku: p for p in res.scalars().all()}
 
     for row in chunk:
-        canonical_bytes = json.dumps(
-            row.raw_snapshot,
-            sort_keys=True,
-            separators=(",", ":"),
-        ).encode("utf-8")
-        snapshot_checksum = hashlib.sha256(canonical_bytes).hexdigest()
+        snapshot_checksum = compute_content_fingerprint(row.raw_snapshot)
 
         existing_prod = existing_products_map.get(row.sku)
 
@@ -427,8 +425,7 @@ async def seed_catalog_fixtures_for_org(db: AsyncSession, org_id: uuid.UUID) -> 
             db.add(prod)
             await db.flush()
 
-            canonical_json = json.dumps(item["snapshot"], sort_keys=True)
-            checksum = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+            checksum = compute_content_fingerprint(item["snapshot"])
 
             version = ProductVersion(
                 id=uuid.uuid4(),
@@ -704,10 +701,9 @@ async def ingest_and_normalize_url_item(
             await db.commit()
             return None, None
 
-    # Step 3: Canonical normalization & SHA-256 checksum
+    # Step 3: Canonical normalization & SHA-256 checksum (centralized SW-005)
     snapshot = ProductExtractor.to_canonical_snapshot(extracted, final_url)
-    canonical_json = json.dumps(snapshot, sort_keys=True)
-    checksum = hashlib.sha256(canonical_json.encode("utf-8")).hexdigest()
+    checksum = compute_content_fingerprint(snapshot)
 
     # Step 4: Resolve store
     effective_store_id = store_id
@@ -726,11 +722,15 @@ async def ingest_and_normalize_url_item(
             await db.flush()
         effective_store_id = store.id
 
-    # Step 5: Lookup or create Product
+    # Step 5: Lookup or create Product (store-scoped SKU identity — SW-006)
     p_stmt = (
         select(Product)
         .options(selectinload(Product.versions))
-        .where(Product.sku == extracted.sku, Product.org_id == org_id)
+        .where(
+            Product.sku == extracted.sku,
+            Product.org_id == org_id,
+            Product.store_id == effective_store_id,
+        )
     )
     p_res = await db.execute(p_stmt)
     prod = p_res.scalars().first()
@@ -757,7 +757,15 @@ async def ingest_and_normalize_url_item(
         await db.flush()
         version_seq = 1
     else:
-        version_seq = len(prod.versions) + 1 if prod.versions else 1
+        latest = prod.versions[0] if prod.versions else None
+        # Identical content: reuse existing version (SW-005 / SW-004 resume safety)
+        if latest and latest.checksum == checksum:
+            item.product_id = prod.id
+            item.product_version_id = latest.id
+            item.item_status = "NORMALIZED"
+            await db.commit()
+            return prod, latest
+        version_seq = (latest.version_seq + 1) if latest else 1
 
     # Step 6: Create immutable ProductVersion with provenance
     version = ProductVersion(

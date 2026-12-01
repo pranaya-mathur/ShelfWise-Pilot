@@ -70,12 +70,8 @@ async def execute_audit_run(
     res = await db.execute(stmt)
     products = res.scalars().all()
 
-    # If tenant has no products yet, automatically seed the blueprint demo catalog
-    if len(products) == 0:
-        from app.modules.catalog.service import seed_catalog_fixtures_for_org
-        await seed_catalog_fixtures_for_org(db, org_id)
-        res = await db.execute(stmt)
-        products = res.scalars().all()
+    # SW-009: Empty catalogs must produce honest empty audit results.
+    # Demo fixtures are only created via the explicit seed endpoint.
 
     # 2. Initialize AuditRun record
     audit_run = AuditRun(

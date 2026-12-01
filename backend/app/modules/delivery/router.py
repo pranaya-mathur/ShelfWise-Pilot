@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db
 from app.modules.identity.dependencies import get_current_org_id
+from app.modules.identity.permissions import Permission, require_permission
 from app.modules.delivery.schemas import ExportJobCreate, ExportJobResponse, ExportSummaryResponse
 from app.modules.delivery.service import DeliveryService
 
@@ -24,6 +25,7 @@ async def create_export_job(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.EXPORT_CREATE)),
 ) -> ExportJobResponse:
     """
     Generates and stores catalog export artifact (CSV or PDF).

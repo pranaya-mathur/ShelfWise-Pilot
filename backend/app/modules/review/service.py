@@ -32,6 +32,7 @@ class ReviewService:
         org_id: uuid.UUID,
         suggestion_id: uuid.UUID,
         payload: ReviewDecisionCreate,
+        actor_id: str = "soft-tenancy-local",
     ) -> Dict[str, Any]:
         """
         Step 5.1 & 5.2:
@@ -65,7 +66,7 @@ class ReviewService:
         # 1. Record Append-Only Review Decision
         review_decision = ReviewDecision(
             suggestion_id=suggestion.id,
-            actor_id="reviewer-default",
+            actor_id=actor_id or "soft-tenancy-local",
             decision=payload.decision,
             approved_fields=payload.approved_fields,
             custom_edits=payload.custom_edits,
@@ -164,6 +165,7 @@ class ReviewService:
         db: AsyncSession,
         org_id: uuid.UUID,
         payload: BulkDecisionCreate,
+        actor_id: str = "soft-tenancy-local",
     ) -> Dict[str, Any]:
         """
         Executes atomic batch review decisions across specified suggestions.
@@ -182,6 +184,7 @@ class ReviewService:
                     org_id=org_id,
                     suggestion_id=sugg_id,
                     payload=decision_payload,
+                    actor_id=actor_id,
                 )
                 processed_count += 1
             except HTTPException:

@@ -116,10 +116,8 @@ export default function Home() {
   const handleRunAudit = async () => {
     setLoading(true);
     try {
-      // First seed fixtures if no products evaluated
-      if (!auditRun || auditRun.summary_scores?.items_evaluated === 0) {
-        await seedBlueprintCatalog();
-      }
+      // SW-009: Do not auto-seed demo fixtures into real workspaces.
+      // Empty catalogs produce an honest empty audit result.
       const newRun = await triggerAudit();
       if (newRun) {
         setAuditRun(newRun);
@@ -132,8 +130,8 @@ export default function Home() {
         });
         setIssues(allIssues);
       }
-    } catch (e) {
-      alert("Failed to run audit. Please ensure FastAPI server is running on port 8000.");
+    } catch (e: any) {
+      alert(e?.message || "Failed to run audit. Please ensure FastAPI server is running on port 8000.");
     } finally {
       setLoading(false);
     }

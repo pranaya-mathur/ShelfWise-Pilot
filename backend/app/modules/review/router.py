@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_async_db
 from app.modules.identity.dependencies import get_current_org_id
+from app.modules.identity.permissions import Permission, require_permission
 from app.modules.review.schemas import (
     ReviewDecisionCreate,
     BulkDecisionCreate,
@@ -27,6 +28,7 @@ async def submit_review_decision(
     payload: ReviewDecisionCreate,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.REVIEW_DECIDE)),
 ) -> Dict[str, Any]:
     """
     Submits a review decision for a specific version-pinned AI suggestion.
@@ -36,6 +38,7 @@ async def submit_review_decision(
         org_id=org_id,
         suggestion_id=suggestion_id,
         payload=payload,
+        actor_id=str(_auth.user.id) if _auth else "soft-tenancy-local",
     )
 
 
@@ -48,6 +51,7 @@ async def submit_bulk_decisions(
     payload: BulkDecisionCreate,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.REVIEW_DECIDE)),
 ) -> Dict[str, Any]:
     """
     Applies batch review decisions.
@@ -56,6 +60,7 @@ async def submit_bulk_decisions(
         db=db,
         org_id=org_id,
         payload=payload,
+        actor_id=str(_auth.user.id) if _auth else "soft-tenancy-local",
     )
 
 

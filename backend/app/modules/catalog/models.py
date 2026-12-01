@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
-from sqlalchemy import String, Integer, ForeignKey, JSON, Uuid, DateTime
+from sqlalchemy import String, Integer, ForeignKey, JSON, Uuid, DateTime, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.core.database import Base, TimestampMixin
@@ -84,6 +84,10 @@ class CatalogImport(Base, TimestampMixin):
         nullable=False,
         default=list,
     )
+    # SW-004: atomic job claiming / abandoned-lease recovery
+    claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    claim_owner: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    lease_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     url_items: Mapped[List["URLImportItem"]] = relationship(
@@ -99,9 +103,18 @@ class CatalogImport(Base, TimestampMixin):
 class Product(Base, TimestampMixin):
     """
     Master product entity per Blueprint Section 08.
-    Internal UUID is primary key (SKU is NOT globally unique across tenants).
+    Internal UUID is primary key. SKU uniqueness is scoped to (org_id, store_id)
+    — identical SKUs across different stores remain independent (SW-006).
     """
     __tablename__ = "products"
+    __table_args__ = (
+        UniqueConstraint("org_id", "store_id", "sku", name="uq_products_org_store_sku"),
+        UniqueConstraint(
+            "store_id",
+            "external_product_id",
+            name="uq_products_store_external_id",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         Uuid,
