@@ -21,6 +21,7 @@ import app.modules.monitoring.models  # noqa: F401  (monitoring + post-publish, 
 import app.modules.competitors.models  # noqa: F401  (competitor intel, SW-031–036)
 import app.modules.visual.models  # noqa: F401  (visual intel, SW-037–042)
 import app.modules.commercial.models  # noqa: F401  (commercial intel, SW-043–047)
+import app.modules.opportunity.models  # noqa: F401  (opportunity intel, SW-048–050)
 
 from app.modules.identity.router import router as workspace_router
 from app.modules.identity.auth_router import router as auth_router
@@ -39,6 +40,7 @@ from app.modules.acquisition.router import discovery_router, sync_router
 from app.modules.competitors.router import router as competitors_router
 from app.modules.visual.router import router as visual_router
 from app.modules.commercial.router import router as commercial_router
+from app.modules.opportunity.router import router as opportunities_router
 
 
 @asynccontextmanager
@@ -105,6 +107,7 @@ app.include_router(sync_router, prefix=settings.API_V1_STR)
 app.include_router(competitors_router, prefix=settings.API_V1_STR)
 app.include_router(visual_router, prefix=settings.API_V1_STR)
 app.include_router(commercial_router, prefix=settings.API_V1_STR)
+app.include_router(opportunities_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/metrics", tags=["Observability"])
