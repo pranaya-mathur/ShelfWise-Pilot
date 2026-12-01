@@ -33,6 +33,7 @@ def _run_scrapy_process_worker(urls: List[str], queue: Any) -> None:
         from scrapy.crawler import CrawlerProcess
         from scrapy import signals
         from app.modules.catalog.url_ingestion.scrapy_spider import ShelfWiseProductSpider
+        from app.modules.catalog.url_ingestion.scrapy_middleware import pinned_dns_settings
 
         # Production Scrapy settings
         settings = {
@@ -53,6 +54,8 @@ def _run_scrapy_process_worker(urls: List[str], queue: Any) -> None:
             "DOWNLOADER_MIDDLEWARES": {
                 "app.modules.catalog.url_ingestion.scrapy_middleware.SSRFAndSafetyMiddleware": 50,
             },
+            # AUD-010: resolver pinned to SSRF-validated IPs (fails closed for unvalidated hosts)
+            **pinned_dns_settings(),
         }
 
         collected_results: Dict[str, Dict[str, Any]] = {}

@@ -9,11 +9,17 @@ Enforces:
 4. Comprehensive IP Blacklist: Loopback, RFC-1918 Private, Link-Local (Cloud Metadata 169.254.169.254),
    Carrier-Grade NAT, Multicast, Reserved, and Unspecified addresses (IPv4 & IPv6).
 5. Safe Port Whitelist (80, 443, 8080, 8443).
+6. Connection pinning (AUD-010): the IP that passed validation is the ONLY address the
+   connection may use. ``SSRFValidator.validate_and_pin`` returns a ``PinnedTarget``
+   (URL with the host replaced by the validated IP + original ``Host`` header / SNI name)
+   so the HTTP client never re-resolves DNS between validation and connect (closes the
+   DNS-rebinding TOCTOU window). Every redirect hop is re-validated and re-pinned.
 """
 
 import ipaddress
 import socket
-from typing import List, Tuple, Union
+from dataclasses import dataclass
+from typing import Dict, List, Tuple, Union
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -27,6 +33,41 @@ class SSRFSecurityError(Exception):
 
     def to_dict(self):
         return {"error_code": self.code, "error_message": self.message}
+
+
+@dataclass(frozen=True)
+class PinnedTarget:
+    """A validated URL together with the single IP the connection must use."""
+
+    url: str  # sanitized, normalized, hostname-based URL (what the user/redirect asked for)
+    ip: str  # validated IP — the only address the socket may connect to
+    hostname: str
+    scheme: str
+    port: int  # effective port (explicit or scheme default)
+
+    @property
+    def host_header(self) -> str:
+        default_port = 443 if self.scheme == "https" else 80
+        host = f"[{self.hostname}]" if ":" in self.hostname else self.hostname
+        return host if self.port == default_port else f"{host}:{self.port}"
+
+    @property
+    def pinned_url(self) -> str:
+        """``url`` with the hostname replaced by the validated IP (Host header must be set)."""
+        parsed = urlsplit(self.url)
+        ip_host = f"[{self.ip}]" if ":" in self.ip else self.ip
+        default_port = 443 if self.scheme == "https" else 80
+        netloc = ip_host if self.port == default_port else f"{ip_host}:{self.port}"
+        return urlunsplit((parsed.scheme, netloc, parsed.path or "/", parsed.query, ""))
+
+    @property
+    def request_headers(self) -> Dict[str, str]:
+        return {"Host": self.host_header}
+
+    @property
+    def httpx_extensions(self) -> Dict[str, str]:
+        """TLS SNI + certificate verification must still use the original hostname."""
+        return {"sni_hostname": self.hostname} if self.scheme == "https" else {}
 
 
 class SSRFValidator:
@@ -131,6 +172,25 @@ class SSRFValidator:
         )
 
         return normalized_url, str(resolved_ips[0])
+
+    @classmethod
+    def validate_and_pin(cls, raw_url: str) -> PinnedTarget:
+        """
+        Validate ``raw_url`` (exactly one DNS resolution) and return a ``PinnedTarget``
+        bound to the validated IP. Callers MUST connect to ``pinned_url`` (with
+        ``request_headers`` / ``httpx_extensions``) instead of re-resolving the hostname.
+        """
+        normalized_url, resolved_ip = cls.validate_url(raw_url)
+        parsed = urlsplit(normalized_url)
+        scheme = (parsed.scheme or "").lower()
+        port = parsed.port or (443 if scheme == "https" else 80)
+        return PinnedTarget(
+            url=normalized_url,
+            ip=resolved_ip,
+            hostname=parsed.hostname or "",
+            scheme=scheme,
+            port=port,
+        )
 
     @classmethod
     def _resolve_host_ips(cls, hostname: str) -> List[Union[ipaddress.IPv4Address, ipaddress.IPv6Address]]:

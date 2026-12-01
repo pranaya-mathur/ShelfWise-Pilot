@@ -6,17 +6,26 @@ import json
 import logging
 import uuid
 from typing import Any, BinaryIO, Dict, List, Optional, Tuple
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.canonical import compute_content_fingerprint
+from app.core import idempotency
 from app.core.config import settings
 from app.core.storage import storage_service
 from app.core.queue import queue_service
 from app.modules.catalog.models import Store, CatalogImport, Product, ProductVersion
 from app.modules.catalog.parser import stream_catalog_rows, RowError, ParsedRow
+from app.modules.catalog.lease import (
+    JobLease,
+    LeaseLostError,
+    assert_lease,
+    claim_import_lease,
+    commit_fenced,
+)
 from app.modules.identity.quotas import remaining_sku_slots
+from app.modules.identity.tenancy import is_unset_store_id, require_optional_store_for_org
 
 logger = logging.getLogger("catalog_service")
 
@@ -34,6 +43,11 @@ async def create_import_job(
     Step 2.1: Creates S3 intake record, generates presigned PUT URL,
     and initializes CatalogImport in CREATED state.
     """
+    # AUD-003: reject cross-tenant store substitution before creating anything.
+    await require_optional_store_for_org(db, org_id, store_id)
+    if is_unset_store_id(store_id):
+        store_id = None
+
     # 1. Hard validation: size limit (50 MB)
     if file_size_bytes > settings.MAX_UPLOAD_SIZE_BYTES:
         raise ValueError(
@@ -118,13 +132,19 @@ async def process_ingestion_stream(
     db: AsyncSession,
     catalog_import: CatalogImport,
     file_stream: BinaryIO,
+    lease: Optional[JobLease] = None,
 ) -> CatalogImport:
     """
     Step 2.3 & Step 2.4: Memory-bounded streaming parser and immutable snapshot engine.
     State transitions: UPLOADED -> VALIDATING -> NORMALIZING -> READY.
+
+    AUD-002: when ``lease`` is given (queue worker path) every commit is fenced. Chunk
+    writes are only flushed (not committed) until the final fenced commit, so a worker
+    that lost its lease mid-run rolls back all product/version writes and raises
+    ``LeaseLostError``.
     """
     catalog_import.status = "VALIDATING"
-    await db.commit()
+    await commit_fenced(db, lease)
 
     # Ensure a fallback Store exists for the tenant if none specified
     if not catalog_import.store_id:
@@ -143,7 +163,7 @@ async def process_ingestion_stream(
         catalog_import.store_id = store.id
 
     catalog_import.status = "NORMALIZING"
-    await db.commit()
+    await commit_fenced(db, lease)
 
     # Process chunks of 500 rows to bound memory to <256MB
     chunk_buffer: List[ParsedRow] = []
@@ -210,7 +230,7 @@ async def process_ingestion_stream(
     catalog_import.processed_rows = valid_count
     catalog_import.failed_rows = error_count
     catalog_import.error_summary = error_buffer[:200]  # bound ledger size
-    await db.commit()
+    await commit_fenced(db, lease, release=True)
     await db.refresh(catalog_import)
 
     return catalog_import
@@ -465,39 +485,54 @@ async def create_url_import_job(
     from app.modules.catalog.models import URLImportItem
     from app.modules.catalog.url_ingestion.ssrf import SSRFValidator, SSRFSecurityError
 
-    # 1. Idempotency Check: Return existing job if duplicate key + matching payload (SW-012)
+    # AUD-003: a client-supplied store must belong to the caller's organization.
+    await require_optional_store_for_org(db, org_id, store_id)
+    if is_unset_store_id(store_id):
+        store_id = None
+
+    # AUD-007: durable idempotency (unique org+operation+key), not a latest-50 scan.
+    idem_decision = None
     if idempotency_key:
-        import hashlib as _hashlib
-
-        request_fingerprint = _hashlib.sha256(
-            json.dumps(
-                {
-                    "urls": [u.strip() for u in urls],
-                    "run_audit": run_audit_after_import,
-                    "source_label": source_label,
-                    "store_id": str(store_id) if store_id else None,
-                },
-                sort_keys=True,
-                separators=(",", ":"),
-            ).encode("utf-8")
-        ).hexdigest()
-
-        stmt = (
-            select(CatalogImport)
-            .options(selectinload(CatalogImport.url_items))
-            .where(CatalogImport.org_id == org_id)
-            .order_by(CatalogImport.created_at.desc())
-            .limit(50)
+        request_fingerprint = idempotency.fingerprint_request(
+            {
+                "urls": [u.strip() for u in urls],
+                "run_audit": run_audit_after_import,
+                "source_label": source_label,
+                "store_id": str(store_id) if store_id else None,
+            }
         )
-        res = await db.execute(stmt)
-        for existing in res.scalars().all():
-            fm = existing.field_mapping or {}
-            if fm.get("idempotency_key") == idempotency_key:
-                if fm.get("idempotency_payload_hash") and fm.get("idempotency_payload_hash") != request_fingerprint:
-                    raise ValueError(
-                        "Idempotency-Key reuse with a conflicting request payload is not allowed."
+        idem_decision = await idempotency.begin(
+            db,
+            org_id=org_id,
+            operation=idempotency.OP_URL_IMPORT_CREATE,
+            key=idempotency_key,
+            request_fingerprint=request_fingerprint,
+        )
+        if idem_decision.replay:
+            ref_id = (idem_decision.response_ref or {}).get("import_id")
+            existing = None
+            if ref_id:
+                existing_res = await db.execute(
+                    select(CatalogImport)
+                    .options(selectinload(CatalogImport.url_items))
+                    .where(
+                        CatalogImport.id == uuid.UUID(str(ref_id)),
+                        CatalogImport.org_id == org_id,
                     )
+                    .execution_options(populate_existing=True)
+                )
+                existing = existing_res.scalar_one_or_none()
+            if existing is not None:
                 return existing, existing.url_items
+            # Referenced job no longer exists: drop the dangling record and start fresh.
+            await idempotency.release(db, idem_decision.record)
+            idem_decision = await idempotency.begin(
+                db,
+                org_id=org_id,
+                operation=idempotency.OP_URL_IMPORT_CREATE,
+                key=idempotency_key,
+                request_fingerprint=request_fingerprint,
+            )
 
     import_id = uuid.uuid4()
     source_type = "PRODUCT_URL" if len(urls) == 1 else "BULK_URL"
@@ -508,7 +543,6 @@ async def create_url_import_job(
     }
     if idempotency_key:
         field_mapping["idempotency_key"] = idempotency_key
-        field_mapping["idempotency_payload_hash"] = request_fingerprint
 
     catalog_import = CatalogImport(
         id=import_id,
@@ -550,7 +584,17 @@ async def create_url_import_job(
         db.add(item)
         items.append(item)
 
-    await db.commit()
+    if idem_decision is not None:
+        # Commit atomically with the job so a replay can never point at a missing job.
+        await idempotency.complete(
+            db, idem_decision.record, {"import_id": str(import_id)}, commit=False
+        )
+    try:
+        await db.commit()
+    except Exception:
+        if idem_decision is not None:
+            await idempotency.release(db, idem_decision.record)
+        raise
     await db.refresh(catalog_import)
     return catalog_import, items
 
@@ -622,9 +666,18 @@ async def ingest_and_normalize_url_item(
     item_id: uuid.UUID,
     store_id: Optional[uuid.UUID] = None,
     run_audit: bool = True,
+    lease: Optional[JobLease] = None,
 ) -> Tuple[Optional[Product], Optional[ProductVersion]]:
     """
-    Vertical slice extraction & normalization for a single URLImportItem:
+    Vertical slice extraction & normalization for a single URLImportItem.
+
+    AUD-002: when ``lease`` is supplied every persisted item mutation is fenced
+    (``commit_fenced``): the job lease owner/token/expiry is re-checked in the same
+    transaction and, if superseded, nothing is committed and ``LeaseLostError`` is raised.
+    The item itself is claimed atomically (non-terminal -> FETCHING) so terminal items
+    are never re-processed.
+
+    Steps:
     1. Fetches HTML safely via SafeHttpFetcher.
     2. Extracts structured facts (schema.org/Product JSON-LD -> OpenGraph fallback).
     3. Builds canonical Product snapshot with cryptographic SHA-256 hash.
@@ -645,8 +698,29 @@ async def ingest_and_normalize_url_item(
     if not item:
         raise ValueError(f"URLImportItem '{item_id}' not found.")
 
-    item.item_status = "FETCHING"
-    await db.commit()
+    # AUD-002: atomic per-item claim. Terminal items are never reprocessed; the claim
+    # is fenced against the job lease within the same transaction.
+    await assert_lease(db, lease)
+    claim_res = await db.execute(
+        update(URLImportItem)
+        .where(
+            URLImportItem.id == item_id,
+            URLImportItem.org_id == org_id,
+            URLImportItem.item_status.not_in(list(_TERMINAL_ITEM_STATUSES)),
+        )
+        .values(item_status="FETCHING", updated_at=datetime.now(timezone.utc))
+        .execution_options(synchronize_session=False)
+    )
+    if claim_res.rowcount != 1:
+        await db.rollback()
+        await db.refresh(item)
+        if item.item_status in _SUCCESS_ITEM_STATUSES and item.product_id and item.product_version_id:
+            prod_existing = await db.get(Product, item.product_id)
+            ver_existing = await db.get(ProductVersion, item.product_version_id)
+            return prod_existing, ver_existing
+        return None, None
+    await commit_fenced(db, lease)
+    await db.refresh(item)
 
     # Step 1: Execution routing (ScrapyCrawlerBridge for production live crawling; SafeHttpFetcher for mocked test suites)
     MAX_RETRIES = 2
@@ -662,18 +736,20 @@ async def ingest_and_normalize_url_item(
         try:
             extracted = await ScrapyCrawlerBridge.crawl_single_url(item.normalized_url)
             item.item_status = "PARSING"
-            await db.commit()
+            await commit_fenced(db, lease)
+        except LeaseLostError:
+            raise
         except (SSRFSecurityError, ExtractionError) as e:
             item.item_status = "FAILED"
             item.error_code = e.code
             item.error_message = e.message
-            await db.commit()
+            await commit_fenced(db, lease)
             return None, None
         except Exception as e:
             item.item_status = "FAILED"
             item.error_code = "EXTRACTION_FAILED"
             item.error_message = str(e)
-            await db.commit()
+            await commit_fenced(db, lease)
             return None, None
     else:
         # Offline / test environment with monkeypatched SafeHttpFetcher
@@ -685,25 +761,25 @@ async def ingest_and_normalize_url_item(
             except (SSRFSecurityError, FetchError) as e:
                 if getattr(e, "code", None) in RETRYABLE_ERROR_CODES and attempt < MAX_RETRIES:
                     item.retry_count = attempt + 1
-                    await db.commit()
+                    await commit_fenced(db, lease)
                     await asyncio.sleep(0.1 * (2 ** attempt))
                     continue
                 item.item_status = "FAILED"
                 item.error_code = e.code
                 item.error_message = str(e.message)
                 item.retry_count = attempt
-                await db.commit()
+                await commit_fenced(db, lease)
                 return None, None
             except Exception as e:
                 item.item_status = "FAILED"
                 item.error_code = "UNEXPECTED_FETCH_ERROR"
                 item.error_message = str(e)
                 item.retry_count = attempt
-                await db.commit()
+                await commit_fenced(db, lease)
                 return None, None
 
         item.item_status = "PARSING"
-        await db.commit()
+        await commit_fenced(db, lease)
 
         try:
             extracted = ProductExtractor.extract(fetch_res.html_content, fetch_res.final_url)
@@ -713,13 +789,13 @@ async def ingest_and_normalize_url_item(
             item.item_status = "FAILED"
             item.error_code = e.code
             item.error_message = e.message
-            await db.commit()
+            await commit_fenced(db, lease)
             return None, None
         except Exception as e:
             item.item_status = "FAILED"
             item.error_code = "EXTRACTION_FAILED"
             item.error_message = str(e)
-            await db.commit()
+            await commit_fenced(db, lease)
             return None, None
 
     # Step 3: Canonical normalization & SHA-256 checksum (centralized SW-005)
@@ -764,7 +840,7 @@ async def ingest_and_normalize_url_item(
             item.error_message = (
                 f"Monthly SKU quota exhausted; cannot create new SKU '{extracted.sku}'."
             )
-            await db.commit()
+            await commit_fenced(db, lease)
             return None, None
 
         prod = Product(
@@ -784,7 +860,7 @@ async def ingest_and_normalize_url_item(
             item.product_id = prod.id
             item.product_version_id = latest.id
             item.item_status = "NORMALIZED"
-            await db.commit()
+            await commit_fenced(db, lease)
             return prod, latest
         version_seq = (latest.version_seq + 1) if latest else 1
 
@@ -811,7 +887,7 @@ async def ingest_and_normalize_url_item(
     item.item_status = "NORMALIZED"
     item.error_code = None
     item.error_message = None
-    await db.commit()
+    await commit_fenced(db, lease)
 
     # Step 7: Deterministic 5-dimension audit trigger
     if run_audit:
@@ -824,7 +900,9 @@ async def ingest_and_normalize_url_item(
             )
             item.audit_id = audit_run.id
             item.item_status = "AUDITED"
-            await db.commit()
+            await commit_fenced(db, lease)
+        except LeaseLostError:
+            raise
         except Exception as e:
             logger.error(f"Audit trigger error for URL item {item_id}: {e}")
 
@@ -832,8 +910,25 @@ async def ingest_and_normalize_url_item(
 
 
 URL_IMPORT_LEASE_SECONDS = 300
+FILE_IMPORT_LEASE_SECONDS = 900
 _TERMINAL_ITEM_STATUSES = frozenset({"FAILED", "NORMALIZED", "AUDITED"})
 _SUCCESS_ITEM_STATUSES = frozenset({"NORMALIZED", "AUDITED"})
+# Job states from which a URL import may be (re)claimed. PROCESSING is only
+# claimable once its lease has expired (checked atomically in the claim UPDATE).
+_URL_IMPORT_CLAIMABLE = ("QUEUED", "PROCESSING")
+
+
+async def _load_import_with_items(
+    db: AsyncSession, org_id: uuid.UUID, import_id: uuid.UUID
+) -> Optional[CatalogImport]:
+    stmt = (
+        select(CatalogImport)
+        .options(selectinload(CatalogImport.url_items))
+        .where(CatalogImport.id == import_id, CatalogImport.org_id == org_id)
+        .execution_options(populate_existing=True)
+    )
+    res = await db.execute(stmt)
+    return res.scalar_one_or_none()
 
 
 async def process_url_import_batch(
@@ -841,154 +936,111 @@ async def process_url_import_batch(
     org_id: uuid.UUID,
     import_id: uuid.UUID,
     claim_owner: Optional[str] = None,
-    force_claim: bool = False,
 ) -> CatalogImport:
     """
-    Processes URL import items with atomic job claiming (SW-004).
+    Processes URL import items with atomic, fenced job leasing (SW-004 / AUD-002).
 
-    Concurrent callers: only one worker obtains the lease. Others return the
-    current job state without reprocessing. Completed items are skipped on resume.
-
-    force_claim=True (sync /process endpoint / tests) steals an active lease so
-    BackgroundTasks + /process dual scheduling cannot strand QUEUED items.
+    * Claim: only a QUEUED job, or a PROCESSING job whose lease has expired, can be
+      claimed (single atomic UPDATE). There is no force/steal path: callers that lose
+      the race (including the synchronous ``/process`` endpoint) simply get the current
+      job state back and nothing is reprocessed.
+    * Fencing: every item write and the final job completion re-verify
+      ``claim_owner`` + ``lease_token`` + unexpired lease in the same transaction. A
+      superseded worker aborts without committing results (``LeaseLostError`` is
+      handled here and the current persisted job state is returned).
+    * Items: claimed atomically (non-terminal -> FETCHING); terminal items are skipped
+      on resume.
     """
-    from datetime import timedelta
-    from sqlalchemy import or_, and_, update
-    from urllib.parse import urlsplit
-
     owner = claim_owner or f"worker-{uuid.uuid4().hex[:12]}"
-    now = datetime.now(timezone.utc)
-    lease_until = now + timedelta(seconds=URL_IMPORT_LEASE_SECONDS)
 
-    if force_claim:
-        claim_stmt = (
-            update(CatalogImport)
-            .where(
-                CatalogImport.id == import_id,
-                CatalogImport.org_id == org_id,
-                CatalogImport.status.in_(["QUEUED", "PROCESSING"]),
-            )
-            .values(
-                status="PROCESSING",
-                claimed_at=now,
-                claim_owner=owner,
-                lease_expires_at=lease_until,
-            )
-        )
-    else:
-        # Atomic claim: QUEUED, or PROCESSING with expired / missing lease
-        claim_stmt = (
-            update(CatalogImport)
-            .where(
-                CatalogImport.id == import_id,
-                CatalogImport.org_id == org_id,
-                or_(
-                    CatalogImport.status == "QUEUED",
-                    and_(
-                        CatalogImport.status == "PROCESSING",
-                        or_(
-                            CatalogImport.lease_expires_at.is_(None),
-                            CatalogImport.lease_expires_at < now,
-                        ),
-                    ),
-                ),
-            )
-            .values(
-                status="PROCESSING",
-                claimed_at=now,
-                claim_owner=owner,
-                lease_expires_at=lease_until,
-            )
-        )
-    claim_res = await db.execute(claim_stmt)
-    await db.commit()
-
-    stmt = (
-        select(CatalogImport)
-        .options(selectinload(CatalogImport.url_items))
-        .where(CatalogImport.id == import_id, CatalogImport.org_id == org_id)
+    lease = await claim_import_lease(
+        db,
+        import_id=import_id,
+        org_id=org_id,
+        owner=owner,
+        claimable_statuses=_URL_IMPORT_CLAIMABLE,
+        duration_seconds=URL_IMPORT_LEASE_SECONDS,
+        set_status="PROCESSING",
     )
-    res = await db.execute(stmt)
-    catalog_import = res.scalar_one_or_none()
+
+    catalog_import = await _load_import_with_items(db, org_id, import_id)
     if not catalog_import:
         raise ValueError(f"CatalogImport '{import_id}' not found.")
 
-    # Another worker holds a valid lease — do not double-process
-    if claim_res.rowcount == 0:
-        if catalog_import.status in ("COMPLETED", "PARTIAL_SUCCESS", "FAILED"):
-            return catalog_import
-        if (
-            catalog_import.status == "PROCESSING"
-            and catalog_import.claim_owner
-            and catalog_import.claim_owner != owner
-            and catalog_import.lease_expires_at
-            and catalog_import.lease_expires_at > now
-        ):
-            logger.info(
-                "URL import %s already claimed by %s; skipping duplicate execution",
-                import_id,
-                catalog_import.claim_owner,
-            )
-            return catalog_import
+    if lease is None:
+        logger.info(
+            "URL import %s not claimable (status=%s owner=%s); skipping execution",
+            import_id,
+            catalog_import.status,
+            catalog_import.claim_owner,
+        )
+        return catalog_import
+
+    from urllib.parse import urlsplit
 
     run_audit = catalog_import.field_mapping.get("run_audit", True) if catalog_import.field_mapping else True
-    items = catalog_import.url_items or []
+    store_id = catalog_import.store_id
+    items = list(catalog_import.url_items or [])
 
     succeeded = 0
     failed = 0
     last_domain_fetch_time: Dict[str, float] = {}
 
-    for item in items:
-        # Refresh item from DB to avoid stale in-memory status under concurrent paths
-        await db.refresh(item)
+    try:
+        for item in items:
+            # Refresh item from DB to avoid stale in-memory status under concurrent paths
+            await db.refresh(item)
 
-        if item.item_status in _SUCCESS_ITEM_STATUSES:
-            succeeded += 1
-            continue
-        if item.item_status == "FAILED":
-            failed += 1
-            continue
+            if item.item_status in _SUCCESS_ITEM_STATUSES:
+                succeeded += 1
+                continue
+            if item.item_status == "FAILED":
+                failed += 1
+                continue
 
-        host = urlsplit(item.normalized_url).hostname or "default"
-        now_ts = asyncio.get_event_loop().time()
-        last_ts = last_domain_fetch_time.get(host, 0.0)
-        time_since = now_ts - last_ts
-        if time_since < 0.05:
-            await asyncio.sleep(0.05 - time_since)
-        last_domain_fetch_time[host] = asyncio.get_event_loop().time()
+            host = urlsplit(item.normalized_url).hostname or "default"
+            now_ts = asyncio.get_event_loop().time()
+            last_ts = last_domain_fetch_time.get(host, 0.0)
+            time_since = now_ts - last_ts
+            if time_since < 0.05:
+                await asyncio.sleep(0.05 - time_since)
+            last_domain_fetch_time[host] = asyncio.get_event_loop().time()
 
-        # Extend lease while working
-        catalog_import.lease_expires_at = datetime.now(timezone.utc) + timedelta(
-            seconds=URL_IMPORT_LEASE_SECONDS
-        )
-        await db.commit()
+            # Fenced lease extension while working (aborts if superseded)
+            await commit_fenced(db, lease)
 
-        prod, ver = await ingest_and_normalize_url_item(
-            db=db,
-            org_id=org_id,
-            item_id=item.id,
-            store_id=catalog_import.store_id,
-            run_audit=run_audit,
-        )
-        if prod and ver:
-            succeeded += 1
+            prod, ver = await ingest_and_normalize_url_item(
+                db=db,
+                org_id=org_id,
+                item_id=item.id,
+                store_id=store_id,
+                run_audit=run_audit,
+                lease=lease,
+            )
+            if prod and ver:
+                succeeded += 1
+            else:
+                failed += 1
+
+        # Fenced job completion: only the current lease holder may finalize.
+        if failed == 0 and succeeded > 0:
+            final_status = "COMPLETED"
+        elif succeeded > 0:
+            final_status = "PARTIAL_SUCCESS"
         else:
-            failed += 1
+            final_status = "FAILED"
 
-    catalog_import.processed_rows = succeeded
-    catalog_import.failed_rows = failed
-    catalog_import.claim_owner = None
-    catalog_import.lease_expires_at = None
+        catalog_import.processed_rows = succeeded
+        catalog_import.failed_rows = failed
+        catalog_import.status = final_status
+        await commit_fenced(db, lease, release=True)
+    except LeaseLostError:
+        # Superseded: results were rolled back; report whatever the new owner has persisted.
+        logger.warning(
+            "URL import %s aborted: lease superseded (owner=%s)", import_id, owner
+        )
+        latest = await _load_import_with_items(db, org_id, import_id)
+        return latest or catalog_import
 
-    if failed == 0 and succeeded > 0:
-        catalog_import.status = "COMPLETED"
-    elif succeeded > 0:
-        catalog_import.status = "PARTIAL_SUCCESS"
-    else:
-        catalog_import.status = "FAILED"
-
-    await db.commit()
-    await db.refresh(catalog_import)
-    return catalog_import
-
-
+    refreshed = await _load_import_with_items(db, org_id, import_id)
+    return refreshed or catalog_import

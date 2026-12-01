@@ -10,6 +10,7 @@ from app.core.config import settings
 from app.core.database import get_async_db
 from app.modules.identity.dependencies import get_current_org_id
 from app.modules.identity.permissions import Permission, require_permission
+from app.modules.identity.tenancy import is_unset_store_id, require_store_for_org
 from app.modules.catalog.models import Store, Product
 from app.modules.delivery.shopify.crypto import encrypt_token, decrypt_token
 from app.modules.delivery.shopify.oauth import (
@@ -230,6 +231,7 @@ async def shopify_oauth_callback(
 async def get_shopify_store_status(
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> ShopifyStoreStatusResponse:
     stmt = (
         select(Store)
@@ -280,19 +282,21 @@ async def sync_shopify_catalog(
     payload: ShopifySyncRequest,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.STORE_CONNECT)),
 ) -> ShopifySyncResponse:
-    DUMMY_SWAGGER_UUID = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
-    if payload.store_id and str(payload.store_id) != DUMMY_SWAGGER_UUID:
-        stmt = select(Store).where(and_(Store.id == payload.store_id, Store.org_id == org_id))
+    if not is_unset_store_id(payload.store_id):
+        # AUD-003: explicit store must be a same-org Shopify store (404 / 400 otherwise)
+        store = await require_store_for_org(
+            db, org_id, payload.store_id, platform="shopify"
+        )
     else:
         stmt = (
             select(Store)
             .where(and_(Store.org_id == org_id, Store.platform == "shopify"))
             .order_by(Store.created_at.desc())
         )
-
-    res = await db.execute(stmt)
-    store = res.scalars().first()
+        res = await db.execute(stmt)
+        store = res.scalars().first()
     if not store:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -338,6 +342,7 @@ async def create_publish_job(
         changeset_id=payload.changeset_id,
         store_id=payload.store_id,
         idempotency_key=idempotency_key,
+        actor_id=str(_auth.user.id) if _auth else None,
     )
 
 
@@ -356,6 +361,7 @@ async def list_publish_jobs(
     offset: int = Query(0, ge=0),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> List[PublishJobResponse]:
     return await ShopifyWritebackEngine.list_publish_jobs(
         db=db,
@@ -374,6 +380,7 @@ async def get_publish_job(
     job_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> PublishJobResponse:
     return await ShopifyWritebackEngine.get_publish_job(
         db=db,

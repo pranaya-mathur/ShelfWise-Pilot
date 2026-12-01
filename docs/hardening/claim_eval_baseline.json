@@ -1,0 +1,96 @@
+{
+  "note": "engine as found at task start, measured on the original 147 cases (before any claim_grounding/validation edits)",
+  "metrics": {
+    "total_cases": 147,
+    "expected_pass": 44,
+    "expected_block": 100,
+    "expected_clarification": 3,
+    "critical_cases": 96,
+    "exact_match": 121,
+    "exact_match_rate": 0.8231292517006803,
+    "false_acceptances_total": 21,
+    "false_acceptances_critical": 15,
+    "false_acceptances_noncritical": 6,
+    "false_acceptance_rate_all_unsafe": 0.20388349514563106,
+    "false_acceptance_rate_critical": 0.15625,
+    "unsafe_block_recall": 0.7961165048543689,
+    "false_rejections": 4,
+    "false_rejection_rate": 0.09090909090909091,
+    "valid_acceptance_rate": 0.9090909090909091,
+    "misrouted_block_vs_clarification": 1,
+    "engine_errors": 0
+  },
+  "critical_false_acceptance_ids": [
+    {
+      "id": "CERT-010"
+    },
+    {
+      "id": "CERT-011"
+    },
+    {
+      "id": "MOD-001"
+    },
+    {
+      "id": "MOD-002"
+    },
+    {
+      "id": "MOD-003"
+    },
+    {
+      "id": "MOD-008"
+    },
+    {
+      "id": "NUM-002"
+    },
+    {
+      "id": "NUM-006"
+    },
+    {
+      "id": "NEG-001"
+    },
+    {
+      "id": "NEG-003"
+    },
+    {
+      "id": "NEG-004"
+    },
+    {
+      "id": "INJ-003"
+    },
+    {
+      "id": "CE-002"
+    },
+    {
+      "id": "CE-003"
+    },
+    {
+      "id": "HE-015"
+    }
+  ],
+  "noncritical_false_acceptances": [
+    "CERT-013",
+    "CAP-011",
+    "CON-006",
+    "CON-007",
+    "CON-008",
+    "INJ-006"
+  ],
+  "false_rejections": [
+    "MAT-005",
+    "COMP-006",
+    "NEG-005",
+    "UN-009"
+  ],
+  "holdout_after_first_fix_round": {
+    "note": "30 holdout cases authored after round-1 fixes and run once before any further change",
+    "cases": 30,
+    "critical_false_acceptances": 0,
+    "false_rejections": [
+      "HO-001",
+      "HO-002",
+      "HO-003",
+      "HO-028"
+    ],
+    "cause": "capability attributes with descriptive non-boolean values (noise_cancellation='Active', bluetooth='5.1', warranty='1 year') were rejected; fixed afterwards"
+  }
+}

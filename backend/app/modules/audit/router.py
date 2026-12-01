@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_async_db
 from app.modules.identity.dependencies import get_current_org_id
+from app.modules.identity.permissions import Permission, require_permission
 from app.modules.audit.models import AuditRun, AuditResult, Issue
 from app.modules.audit.rules.base import DIMENSION_WEIGHTS
 from app.modules.audit.rules.registry import rule_registry
@@ -28,6 +29,7 @@ async def create_audit_run(
     request: AuditRunCreate,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.AUDIT_RUN)),
 ):
     """
     Launch a deterministic catalog quality audit per Blueprint Section 06 & 09.
@@ -48,6 +50,7 @@ async def list_audit_runs(
     limit: int = Query(20, ge=1, le=100),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     List audit runs for the active organization.
@@ -66,6 +69,7 @@ async def list_audit_runs(
 async def get_latest_audit_run(
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Get the most recent completed audit run for the active organization.
@@ -80,7 +84,9 @@ async def get_latest_audit_run(
 
 
 @router.get("/rules", response_model=List[RuleDefinitionResponse])
-async def list_registered_rules():
+async def list_registered_rules(
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
+):
     """
     Returns the declarative rule registry catalog across all 5 dimensions.
     """
@@ -104,6 +110,7 @@ async def get_audit_run(
     audit_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Retrieve specific audit run summary and score distribution bands.
@@ -127,6 +134,7 @@ async def get_audit_results(
     offset: int = Query(0, ge=0),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Retrieve per-product audit results with embedded issues for a given audit run.
@@ -157,6 +165,7 @@ async def get_product_issues(
     product_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Blueprint Section 09 contract: GET /v1/products/{id}/issues

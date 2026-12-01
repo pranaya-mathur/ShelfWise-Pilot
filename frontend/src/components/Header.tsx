@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
   Building2,
@@ -17,7 +17,8 @@ import {
   fetchWorkspace,
   WorkspaceInfo,
   getAuthMeta,
-  clearAuth,
+  logout,
+  AUTH_CLEARED_EVENT,
   AuthSession,
 } from "@/lib/api";
 import AuthModal from "@/components/AuthModal";
@@ -40,6 +41,9 @@ export default function Header({
   const [auth, setAuth] = useState<AuthSession | null>(null);
   const [isDark, setIsDark] = useState<boolean>(true);
   const [authOpen, setAuthOpen] = useState(false);
+
+  const onAuthChangeRef = useRef(onAuthChange);
+  onAuthChangeRef.current = onAuthChange;
 
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
@@ -75,6 +79,17 @@ export default function Header({
       .catch(() => setApiOnline(false));
 
     refreshWorkspace();
+
+    // Token expired / 401 / logout elsewhere: reflect signed-out state immediately.
+    const onAuthCleared = () => {
+      setAuth(null);
+      setWorkspace(null);
+      setWorkspaceError("Your session has expired. Please sign in again.");
+      if (onAuthChangeRef.current) onAuthChangeRef.current();
+    };
+    window.addEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
+    return () => window.removeEventListener(AUTH_CLEARED_EVENT, onAuthCleared);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const toggleTheme = () => {
@@ -90,10 +105,10 @@ export default function Header({
   };
 
   const handleLogout = () => {
-    clearAuth();
+    logout(); // clears token + auth meta; AUTH_CLEARED_EVENT handler resets UI + notifies parent
     setAuth(null);
+    setWorkspaceError(null);
     refreshWorkspace();
-    if (onAuthChange) onAuthChange();
   };
 
   return (

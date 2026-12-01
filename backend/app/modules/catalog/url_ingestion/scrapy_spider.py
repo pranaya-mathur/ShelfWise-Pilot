@@ -25,6 +25,7 @@ from scrapy.spidermiddlewares.httperror import HttpError
 from twisted.internet.error import DNSLookupError, TCPTimedOutError, TimeoutError
 
 from app.modules.catalog.url_ingestion.extractor import ExtractedProductData
+from app.modules.catalog.url_ingestion.scrapy_middleware import pinned_dns_settings
 
 logger = logging.getLogger("scrapy_product_spider")
 
@@ -55,6 +56,8 @@ class ShelfWiseProductSpider(scrapy.Spider):
         "DOWNLOADER_MIDDLEWARES": {
             "app.modules.catalog.url_ingestion.scrapy_middleware.SSRFAndSafetyMiddleware": 50,
         },
+        # AUD-010: resolver pinned to SSRF-validated IPs (fails closed for unvalidated hosts)
+        **pinned_dns_settings(),
     }
 
     def __init__(self, urls: Optional[List[str]] = None, target_url: Optional[str] = None, *args, **kwargs):

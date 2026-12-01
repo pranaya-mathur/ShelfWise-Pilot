@@ -9,6 +9,7 @@ from app.modules.audit.rules.base import Dimension, EvaluationResult, RuleStatus
 from app.modules.audit.rules.registry import rule_registry
 from app.modules.audit.scoring import AuditScoreReport, calculate_audit_score
 from app.modules.catalog.models import Product, ProductVersion
+from app.modules.identity.tenancy import require_optional_store_for_org
 
 
 def audit_snapshot_sync(snapshot: Dict[str, Any]) -> Tuple[AuditScoreReport, List[EvaluationResult]]:
@@ -53,6 +54,9 @@ async def execute_audit_run(
     Executes a deterministic audit across product versions in the organization.
     Saves AuditRun, AuditResult, and Issue records to PostgreSQL.
     """
+    # AUD-003: a supplied store_id must belong to this organization (404 otherwise).
+    await require_optional_store_for_org(db, org_id, store_id)
+
     # 1. Fetch products and their latest version
     DUMMY_SWAGGER_UUID = uuid.UUID("3fa85f64-5717-4562-b3fc-2c963f66afa6")
     stmt = (

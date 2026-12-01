@@ -38,7 +38,8 @@ class PublishJob(Base, TimestampMixin):
         nullable=False,
         index=True,
     )
-    # Lifecycle status: QUEUED, VERSION_CHECK, APPLYING, VERIFYING, SUCCEEDED, PARTIAL, FAILED
+    # Lifecycle status: QUEUED, VERSION_CHECK, APPLYING, VERIFYING, SUCCEEDED, PARTIAL, FAILED,
+    # UNCERTAIN (mutation may have been applied; blocks any second publisher)
     status: Mapped[str] = mapped_column(
         String(50),
         nullable=False,
@@ -71,6 +72,19 @@ class PublishJob(Base, TimestampMixin):
     )
     completed_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True),
+        nullable=True,
+    )
+    # AUD-006/009: authenticated actor + durable pre-mutation evidence.
+    actor_id: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Live Shopify field values captured BEFORE the external mutation is attempted.
+    before_state: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
+        nullable=True,
+    )
+    # What we are about to send (persisted + committed BEFORE update_product is called)
+    # so an UNCERTAIN outcome can be reconciled manually.
+    mutation_intent: Mapped[Optional[Dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"),
         nullable=True,
     )
 

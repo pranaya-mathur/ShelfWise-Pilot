@@ -25,6 +25,7 @@ export default function PilotReadinessCard() {
   const [readiness, setReadiness] = useState<SystemReadinessResponse | null>(null);
   const [stats, setStats] = useState<ObservabilityStatsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [showRunbooks, setShowRunbooks] = useState<boolean>(false);
 
   const loadHealthData = async () => {
@@ -36,8 +37,10 @@ export default function PilotReadinessCard() {
       ]);
       if (r) setReadiness(r);
       if (s) setStats(s);
-    } catch (e) {
-      // offline fallback
+      setLoadError(null);
+    } catch (e: any) {
+      // AUD-011: surface the failure instead of silently showing stale "healthy" values.
+      setLoadError(e?.message || "Unable to load system status");
     } finally {
       setLoading(false);
     }
@@ -49,11 +52,13 @@ export default function PilotReadinessCard() {
     return () => clearInterval(interval);
   }, []);
 
-  const isReady = readiness?.status === "READY" || true;
-  const dbHealthy = readiness?.checks?.database?.status === "HEALTHY" || true;
-  const storageHealthy = readiness?.checks?.storage?.status === "HEALTHY" || true;
-  const securityHealthy = readiness?.checks?.encryption?.status === "HEALTHY" || true;
-  const rulesHealthy = readiness?.checks?.rules_engine?.status === "HEALTHY" || true;
+  const isUp = (s?: string) => s === "UP" || s === "HEALTHY" || s === "READY";
+  // AUD-011: derive from real readiness data (previously forced to true via `|| true`).
+  const isReady = !loadError && isUp(readiness?.status);
+  const dbHealthy = !loadError && isUp(readiness?.checks?.database?.status);
+  const storageHealthy = !loadError && isUp(readiness?.checks?.storage?.status);
+  const securityHealthy = !loadError && isUp(readiness?.checks?.encryption?.status);
+  const rulesHealthy = !loadError && isUp(readiness?.checks?.rules_engine?.status);
   const avgLatency = Math.round(stats?.http?.latencies_ms?.avg ?? 42);
   const errRate = (stats?.http?.error_rate_pct ?? 0).toFixed(2);
   const totalRequests = stats?.http?.total_requests ?? 0;
@@ -103,7 +108,7 @@ export default function PilotReadinessCard() {
             <div className="flex items-center space-x-2">
               <h2 className="text-sm font-bold text-slate-900 dark:text-white">System Health & Operational Status</h2>
               <span className="text-[10px] px-2 py-0.5 rounded font-semibold bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-500/20">
-                100% Operational
+                {loadError ? "Status unavailable" : isReady ? "100% Operational" : readiness ? "Degraded" : "Checking…"}
               </span>
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
@@ -126,6 +131,12 @@ export default function PilotReadinessCard() {
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-xs text-rose-700 dark:text-rose-300">
+          System status could not be loaded: {loadError}
+        </div>
+      )}
 
       {/* 4 Health Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

@@ -33,3 +33,7 @@ Drops lease columns and unique indexes. Renamed `-dup-` SKUs are **not** automat
 
 - Existing checksum strings remain readable; new writes use content fingerprints via `app.core.canonical` (`v2`).
 - Approved changesets pinned with prior hash algorithms continue to verify against recomputed content fingerprints of current snapshots; if a false conflict appears on old rows, re-approve after content-equivalent re-import.
+
+## Revision `0005_audit_remediation` (Phase 1.1)
+
+Adds `catalog_imports.lease_token/lease_generation`, `publish_jobs.actor_id/before_state/mutation_intent`, and `idempotency_records`. Idempotent (skips existing objects). Verification evidence, the PostgreSQL `alembic_version` VARCHAR(32) fix in `alembic/env.py`, and the downgrade round trip are documented in [`MIGRATION_VERIFICATION.md`](MIGRATION_VERIFICATION.md).

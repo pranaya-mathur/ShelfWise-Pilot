@@ -26,3 +26,7 @@
 - Semantic paraphrases without literal attribute tokens may be marked `AMBIGUOUS` rather than hard-blocked.
 - Certification / capability claims without numeric form rely on attribute-key + optional evidence objects; not a mathematical zero-hallucination guarantee.
 - Live LLM provider evaluation is **NOT VALIDATED** in this phase unless authorized credentials/budget are provided.
+
+## Expanded adversarial evaluation (section 14)
+
+A versioned 177-case adversarial dataset (`backend/tests/fixtures/ai_governance_adversarial_v1.json`) and runner (`backend/scripts/run_claim_eval.py`, `backend/tests/test_ai_governance_adversarial_v1.py`) supersede the 10-case table above. Results, per-category metrics, baseline-vs-current comparison and known coverage gaps: [`CLAIM_LEVEL_EVALUATION_REPORT.md`](CLAIM_LEVEL_EVALUATION_REPORT.md).

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.modules.identity.models import Organization
+from app.modules.identity.tenancy import require_optional_store_for_org
 from app.modules.catalog.models import Product, ProductVersion
 from app.modules.audit.models import AuditRun, AuditResult, Issue
 from app.modules.generation.models import Suggestion, UsageEvent
@@ -165,6 +166,9 @@ class GenerationService:
         4. Multi-Gate Hard Validation
         5. Persistence & Usage Metering
         """
+        # 0. AUD-003: store filter must belong to the caller's organization
+        await require_optional_store_for_org(db, org_id, request.store_id)
+
         # 1. Quota Check
         has_quota, current_tokens, quota_limit = await cls.check_tenant_quota(db, org_id)
         if not has_quota:

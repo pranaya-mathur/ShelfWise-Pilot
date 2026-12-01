@@ -57,6 +57,7 @@ export default function Home() {
   const [isImportModalOpen, setIsImportModalOpen] = useState<boolean>(false);
   const [uploadStatus, setUploadStatus] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Load latest live audit run, suggestions, usage and review summary on mount
@@ -84,8 +85,10 @@ export default function Home() {
       if (suggList) setSuggestions(suggList);
       if (usage) setUsageSummary(usage);
       if (revSummary) setReviewSummary(revSummary);
-    } catch (e) {
-      // API standby fallback
+      setLoadError(null);
+    } catch (e: any) {
+      // AUD-011: do not swallow load failures; show a banner so stale data is not mistaken for current.
+      setLoadError(e?.message || "Failed to load workspace data");
     } finally {
       setLoading(false);
     }
@@ -142,8 +145,8 @@ export default function Home() {
     try {
       await seedBlueprintCatalog();
       await handleRunAudit();
-    } catch (e) {
-      alert("Failed to load sample demo catalog.");
+    } catch (e: any) {
+      alert(`Failed to load sample demo catalog: ${e?.message || "unknown error"}`);
     } finally {
       setLoading(false);
     }
@@ -254,6 +257,22 @@ export default function Home() {
 
         {/* 3. Scrollable Content Area */}
         <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8 space-y-6">
+          {loadError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-xs text-rose-700 dark:text-rose-300"
+            >
+              <span>Could not load workspace data: {loadError}</span>
+              <button
+                type="button"
+                onClick={loadAuditData}
+                className="px-2 py-1 rounded border border-rose-300 dark:border-rose-500/40 font-semibold hover:bg-rose-100 dark:hover:bg-rose-500/20"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
           {/* Top Title & Universal Action Bar */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-5">
             <div>

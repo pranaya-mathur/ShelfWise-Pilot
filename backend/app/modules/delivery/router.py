@@ -50,6 +50,7 @@ async def list_export_jobs(
     offset: int = Query(0, ge=0),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> List[ExportJobResponse]:
     """
     Returns list of tenant export jobs.
@@ -71,6 +72,7 @@ async def list_export_jobs(
 async def get_export_summary(
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> ExportSummaryResponse:
     """
     Aggregates export counts for the active tenant.
@@ -90,6 +92,7 @@ async def get_export_job(
     export_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> ExportJobResponse:
     """
     Retrieves metadata and status for a single export job.
@@ -110,6 +113,7 @@ async def download_export_file(
     export_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> StreamingResponse:
     """
     Direct streaming download endpoint for CSV and PDF artifacts.

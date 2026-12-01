@@ -7,6 +7,8 @@ Enforces:
 2. Maximum Payload Size Limit: 5MB streaming cap with immediate abort.
 3. Content-Type Enforcement: Rejects binaries, images, PDFs (requires text/html or application/xhtml+xml).
 4. Hop-by-Hop Redirect SSRF Validation: Checks target URL against SSRFValidator on every redirect hop.
+   Connection pinning (AUD-010): each hop connects to the IP that passed validation (URL host replaced by
+   the IP, original Host header + TLS SNI preserved) so DNS cannot change between validate and connect.
 5. Standard Safe User-Agent and request sanitization.
 """
 
@@ -82,7 +84,9 @@ class SafeHttpFetcher:
             SSRFSecurityError: If original URL or any redirect target violates SSRF boundaries.
             FetchError: If HTTP error, timeout, non-HTML content, or size limit occurs.
         """
-        current_url, _ = SSRFValidator.validate_url(url)
+        # AUD-010: validate once, then connect ONLY to the validated IP (no re-resolution).
+        target = SSRFValidator.validate_and_pin(url)
+        current_url = target.url
         redirect_count = 0
 
         # We handle redirects manually so we can enforce SSRF pre-resolution on each hop
@@ -105,7 +109,11 @@ class SafeHttpFetcher:
         async with httpx.AsyncClient(limits=limits, timeout=timeout, follow_redirects=False) as client:
             while True:
                 try:
-                    response = await client.get(current_url, headers=headers)
+                    response = await client.get(
+                        target.pinned_url,
+                        headers={**headers, **target.request_headers},
+                        extensions=target.httpx_extensions,
+                    )
                 except httpx.ConnectTimeout:
                     raise FetchError("TIMEOUT", f"Connection timed out after {cls.CONNECT_TIMEOUT}s for {current_url}")
                 except httpx.ReadTimeout:
@@ -126,8 +134,9 @@ class SafeHttpFetcher:
                     # Resolve relative redirect URLs against current URL
                     next_url = urljoin(current_url, location)
 
-                    # Re-validate next hop against SSRF defense guard
-                    current_url, _ = SSRFValidator.validate_url(next_url)
+                    # Re-validate next hop against SSRF defense guard and re-pin it
+                    target = SSRFValidator.validate_and_pin(next_url)
+                    current_url = target.url
                     continue
 
                 # Check HTTP Status Code
@@ -174,7 +183,7 @@ class SafeHttpFetcher:
                 return FetchResult(
                     html_content=html_text,
                     status_code=response.status_code,
-                    final_url=str(response.url),
+                    final_url=current_url,
                     content_type=content_type_header,
                     fetched_at=datetime.now(timezone.utc),
                     content_length=len(raw_bytes),

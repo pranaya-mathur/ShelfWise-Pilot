@@ -344,3 +344,205 @@ async def test_bulk_decision_api():
         async with async_engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
         await async_engine.dispose()
+
+
+# ==============================================================================
+# AUD-008: review state-machine hardening
+# ==============================================================================
+
+from sqlalchemy import select as _select  # noqa: E402
+
+from tests.support_remediation import (  # noqa: E402
+    db_context,
+    make_org,
+    make_product,
+    make_store,
+    org_headers,
+)
+
+
+async def _seed_suggestion(sf, org_id, status="VALIDATED", sku="REV-1", store_id=None, ids=None):
+    """Product + current version + a suggestion whose proposals are grounded in the snapshot."""
+    store_id = store_id or await make_store(sf, org_id, "csv")
+    ids = ids or await make_product(
+        sf,
+        org_id,
+        store_id,
+        sku=sku,
+        snapshot={"sku": sku, "title": "Acme Widget", "description": "A widget.", "brand": "Acme"},
+    )
+    async with sf() as db:
+        sugg = Suggestion(
+            id=uuid.uuid4(),
+            product_version_id=ids["version_id"],
+            prompt_version="test",
+            model_id="mock",
+            proposed_patch={
+                "proposals": [
+                    {
+                        "field": "title",
+                        "proposed_text": "Acme Widget Deluxe",
+                        "supported_by": ["brand"],
+                        "rationale": "Adds brand context",
+                    },
+                    {
+                        "field": "description",
+                        "proposed_text": "Acme widget built for everyday use.",
+                        "supported_by": ["brand"],
+                        "rationale": "Clearer description",
+                    },
+                ]
+            },
+            validation_result={},
+            status=status,
+        )
+        db.add(sugg)
+        await db.commit()
+        return sugg.id, ids
+
+
+@pytest.mark.asyncio
+async def test_terminal_suggestion_is_immutable():
+    async with db_context() as (sf, client):
+        org = await make_org(sf)
+        hdr = org_headers(org)
+        sid, _ = await _seed_suggestion(sf, org)
+
+        ok = await client.post(
+            f"/v1/suggestions/{sid}/decision",
+            json={"decision": "APPROVE", "approved_fields": ["title", "description"]},
+            headers=hdr,
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["status"] == "APPROVED"
+
+        for body in (
+            {"decision": "APPROVE", "approved_fields": ["title"]},
+            {"decision": "REJECT"},
+            {"decision": "EDIT_AND_APPROVE", "approved_fields": ["title"], "custom_edits": {"title": "Acme Widget X"}},
+        ):
+            again = await client.post(f"/v1/suggestions/{sid}/decision", json=body, headers=hdr)
+            assert again.status_code == 409, again.text
+
+        async with sf() as db:
+            s = (await db.execute(_select(Suggestion))).scalar_one()
+            assert s.status == "APPROVED"
+            assert len((await db.execute(_select(ReviewDecision))).scalars().all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_empty_approved_fields_rejected_for_approve():
+    async with db_context() as (sf, client):
+        org = await make_org(sf)
+        sid, _ = await _seed_suggestion(sf, org)
+        res = await client.post(
+            f"/v1/suggestions/{sid}/decision",
+            json={"decision": "APPROVE", "approved_fields": []},
+            headers=org_headers(org),
+        )
+        assert res.status_code == 400, res.text
+        async with sf() as db:
+            assert (await db.execute(_select(ApprovedChangeset))).scalars().all() == []
+            assert (await db.execute(_select(Suggestion))).scalar_one().status == "VALIDATED"
+
+
+@pytest.mark.asyncio
+async def test_stale_version_approval_rejected_with_409():
+    async with db_context() as (sf, client):
+        org = await make_org(sf)
+        sid, ids = await _seed_suggestion(sf, org)
+        # A newer version supersedes the one the suggestion was generated for
+        async with sf() as db:
+            v2 = ProductVersion(
+                id=uuid.uuid4(),
+                product_id=ids["product_id"],
+                version_seq=2,
+                source_snapshot={"sku": "REV-1", "title": "Acme Widget v2", "brand": "Acme"},
+                checksum="y" * 64,
+            )
+            db.add(v2)
+            await db.flush()
+            prod = (await db.execute(_select(Product).where(Product.id == ids["product_id"]))).scalar_one()
+            prod.current_version_id = v2.id
+            await db.commit()
+
+        res = await client.post(
+            f"/v1/suggestions/{sid}/decision",
+            json={"decision": "APPROVE", "approved_fields": ["title"]},
+            headers=org_headers(org),
+        )
+        assert res.status_code == 409, res.text
+        assert "Stale" in res.json()["detail"]
+
+        # Rejecting a stale suggestion is still allowed
+        rej = await client.post(
+            f"/v1/suggestions/{sid}/decision", json={"decision": "REJECT"}, headers=org_headers(org)
+        )
+        assert rej.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_second_suggestion_cannot_overwrite_pending_changeset():
+    async with db_context() as (sf, client):
+        org = await make_org(sf)
+        hdr = org_headers(org)
+        sid1, ids = await _seed_suggestion(sf, org)
+        sid2, _ = await _seed_suggestion(sf, org, ids=ids)
+
+        first = await client.post(
+            f"/v1/suggestions/{sid1}/decision",
+            json={"decision": "APPROVE", "approved_fields": ["title"]},
+            headers=hdr,
+        )
+        assert first.status_code == 200, first.text
+        cs1 = first.json()["changeset_id"]
+
+        second = await client.post(
+            f"/v1/suggestions/{sid2}/decision",
+            json={"decision": "APPROVE", "approved_fields": ["title"]},
+            headers=hdr,
+        )
+        assert second.status_code == 409, second.text
+
+        async with sf() as db:
+            cs = (await db.execute(_select(ApprovedChangeset))).scalars().all()
+            assert len(cs) == 1 and str(cs[0].id) == cs1 and str(cs[0].suggestion_id) == str(sid1)
+            s2 = (await db.execute(_select(Suggestion).where(Suggestion.id == sid2))).scalar_one()
+            assert s2.status == "VALIDATED"  # unchanged
+
+
+@pytest.mark.asyncio
+async def test_blocked_suggestion_cannot_be_approved_or_edited_into_publishable_without_revalidation():
+    async with db_context() as (sf, client):
+        org = await make_org(sf)
+        hdr = org_headers(org)
+        sid, _ = await _seed_suggestion(sf, org, status="BLOCKED")
+
+        plain = await client.post(
+            f"/v1/suggestions/{sid}/decision",
+            json={"decision": "APPROVE", "approved_fields": ["title"]},
+            headers=hdr,
+        )
+        assert plain.status_code == 400
+
+        # Edit without supplying a human edit for every approved field -> still refused
+        no_edit = await client.post(
+            f"/v1/suggestions/{sid}/decision",
+            json={"decision": "EDIT_AND_APPROVE", "approved_fields": ["title", "description"],
+                  "custom_edits": {"title": "Acme Widget Deluxe"}},
+            headers=hdr,
+        )
+        assert no_edit.status_code == 400
+
+        # A human edit that makes an ungrounded claim fails hard revalidation
+        bad_edit = await client.post(
+            f"/v1/suggestions/{sid}/decision",
+            json={"decision": "EDIT_AND_APPROVE", "approved_fields": ["title"],
+                  "custom_edits": {"title": "Acme Widget 5000mAh FDA Approved Waterproof"}},
+            headers=hdr,
+        )
+        assert bad_edit.status_code == 400, bad_edit.text
+
+        async with sf() as db:
+            assert (await db.execute(_select(ApprovedChangeset))).scalars().all() == []
+            assert (await db.execute(_select(Suggestion))).scalar_one().status == "BLOCKED"

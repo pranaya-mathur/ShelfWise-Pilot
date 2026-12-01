@@ -25,6 +25,12 @@ class ReviewService:
     Implements optimistic concurrency, field-level selectivity, and cryptographic invariants.
     """
 
+    # AUD-008 state machine
+    TERMINAL_SUGGESTION_STATUSES = frozenset({"APPROVED", "REJECTED", "PARTIALLY_APPROVED"})
+    UNSAFE_SUGGESTION_STATUSES = frozenset({"BLOCKED", "CLARIFICATION_REQUIRED"})
+    # Changesets that lock a product against a second (different) approval.
+    LOCKING_CHANGESET_STATUSES = ("PENDING_EXPORT", "PUBLISHING", "PUBLISH_UNCERTAIN")
+
     @classmethod
     async def submit_decision(
         cls,
@@ -56,16 +62,94 @@ class ReviewService:
 
         suggestion, version, product = row
 
-        # Guard: BLOCKED suggestions cannot be approved without passing gates
-        if suggestion.status == "BLOCKED" and payload.decision != "REJECT":
+        is_approval = payload.decision in ("APPROVE", "EDIT_AND_APPROVE")
+
+        # AUD-008: terminal suggestion states are immutable (no re-approve / re-reject / flip).
+        if suggestion.status in cls.TERMINAL_SUGGESTION_STATUSES:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    f"Suggestion is already {suggestion.status}; terminal review states are immutable."
+                ),
+            )
+
+        # AUD-008: approvals require at least one approved field.
+        if is_approval and not [f for f in payload.approved_fields if str(f).strip()]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Cannot approve BLOCKED suggestion failing safety/policy gates.",
+                detail="approved_fields must contain at least one field for APPROVE / EDIT_AND_APPROVE.",
             )
+
+        # AUD-008: approvals must target the product's current version (stale -> 409).
+        if is_approval:
+            current_version_id = product.current_version_id
+            if current_version_id is None:
+                latest_res = await db.execute(
+                    select(ProductVersion.id)
+                    .where(ProductVersion.product_id == product.id)
+                    .order_by(ProductVersion.version_seq.desc())
+                )
+                current_version_id = latest_res.scalars().first()
+            if current_version_id is not None and current_version_id != suggestion.product_version_id:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "Stale suggestion: the product has a newer version than the one this "
+                        "suggestion was generated for. Regenerate suggestions before approving."
+                    ),
+                )
+
+        # Guard: BLOCKED / CLARIFICATION_REQUIRED suggestions can never be approved as-is.
+        # A human EDIT_AND_APPROVE may only proceed when every approved field carries a
+        # reviewer edit AND the final effective text passes the hard revalidation gates below.
+        if suggestion.status in cls.UNSAFE_SUGGESTION_STATUSES and is_approval:
+            edits_ok = payload.decision == "EDIT_AND_APPROVE" and all(
+                str((payload.custom_edits or {}).get(f, "")).strip()
+                for f in payload.approved_fields
+            )
+            if not edits_ok:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=(
+                        f"Cannot approve {suggestion.status} suggestion failing safety/policy gates. "
+                        "Only EDIT_AND_APPROVE with a reviewer edit for every approved field that "
+                        "passes revalidation is permitted."
+                    ),
+                )
 
         proposals = suggestion.proposed_patch.get("proposals", [])
         proposed_fields = {p.get("field", "").lower() for p in proposals}
         approved_fields_set = {f.lower() for f in payload.approved_fields}
+
+        if is_approval:
+            not_proposed = sorted(approved_fields_set - proposed_fields)
+            if not_proposed:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Approved fields not present in suggestion proposals: {not_proposed}",
+                )
+
+        # AUD-008: do not silently overwrite another suggestion's pending/locked changeset.
+        existing_cs: Optional[ApprovedChangeset] = None
+        if is_approval:
+            conflict_stmt = select(ApprovedChangeset).where(
+                and_(
+                    ApprovedChangeset.product_id == product.id,
+                    ApprovedChangeset.org_id == org_id,
+                    ApprovedChangeset.status.in_(list(cls.LOCKING_CHANGESET_STATUSES)),
+                )
+            )
+            conflict_res = await db.execute(conflict_stmt)
+            for pending_cs in conflict_res.scalars().all():
+                if pending_cs.suggestion_id != suggestion.id:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            f"Product already has a {pending_cs.status} changeset from a different "
+                            "suggestion. Publish, export, or reject it before approving another."
+                        ),
+                    )
+                existing_cs = pending_cs
 
         changeset_id: Optional[uuid.UUID] = None
         source_version_hash = ChangeSetInvariantEngine.compute_canonical_hash(version.source_snapshot)
@@ -99,6 +183,7 @@ class ReviewService:
                 applied_patch,
                 version.source_snapshot or {},
                 supported_by=support_map,
+                approved_fields=payload.approved_fields,
             )
             revalidation_meta = {
                 "passed": revalidation["passed_all"],
@@ -156,16 +241,7 @@ class ReviewService:
             else:
                 suggestion.status = "PARTIALLY_APPROVED"
 
-            # Check if active changeset exists for this product
-            cs_stmt = select(ApprovedChangeset).where(
-                and_(
-                    ApprovedChangeset.product_id == product.id,
-                    ApprovedChangeset.status == "PENDING_EXPORT",
-                )
-            )
-            cs_res = await db.execute(cs_stmt)
-            existing_cs = cs_res.scalars().first()
-
+            # existing_cs was resolved (and conflict-checked) before any persistence.
             if existing_cs:
                 existing_cs.source_version_id = version.id
                 existing_cs.source_version_hash = source_version_hash

@@ -8,11 +8,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core import idempotency
 from app.core.config import settings
 from app.core.database import get_async_db
 from app.core.queue import queue_service
+from app.core.storage import storage_service
 from app.modules.identity.dependencies import get_current_org_id
 from app.modules.identity.permissions import Permission, require_permission
+from app.modules.identity.tenancy import is_unset_store_id, require_optional_store_for_org
 from app.modules.catalog.models import Store, CatalogImport, Product, ProductVersion
 from app.modules.catalog.schemas import (
     CatalogImportCreateRequest,
@@ -50,12 +53,66 @@ async def create_catalog_import(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_WRITE)),
 ):
     """
     Blueprint Section 09 Contract: POST /v1/catalogs/imports
     Validates file metadata, generates presigned S3 upload URL (900s),
     and initializes CatalogImport record in CREATED state.
     """
+    # AUD-007: durable idempotency for catalog imports (identical replay returns the
+    # existing job without re-enqueueing; conflicting payload -> 409).
+    idem_decision = None
+    if idempotency_key:
+        idem_decision = await idempotency.begin(
+            db,
+            org_id=org_id,
+            operation=idempotency.OP_CATALOG_IMPORT_CREATE,
+            key=idempotency_key,
+            request_fingerprint=idempotency.fingerprint_request(
+                {
+                    "filename": request.filename,
+                    "content_type": request.content_type,
+                    "file_size_bytes": request.file_size_bytes,
+                    "store_id": str(request.store_id) if request.store_id else None,
+                    "field_mapping": request.field_mapping or {},
+                }
+            ),
+        )
+        if idem_decision.replay:
+            ref_id = (idem_decision.response_ref or {}).get("import_id")
+            existing = None
+            if ref_id:
+                res = await db.execute(
+                    select(CatalogImport).where(
+                        CatalogImport.id == uuid.UUID(str(ref_id)),
+                        CatalogImport.org_id == org_id,
+                    )
+                )
+                existing = res.scalar_one_or_none()
+            if existing is not None:
+                replay_url = storage_service.generate_presigned_upload_url(
+                    object_key=existing.object_key,
+                    content_type=request.content_type or "text/csv",
+                    expires_in=settings.S3_SIGNED_URL_EXPIRATION_SECONDS,
+                )
+                return CatalogImportResponse(
+                    import_job_id=existing.id,
+                    status=existing.status,
+                    upload_url=replay_url,
+                    expires_in_seconds=900,
+                    poll_url=f"/v1/catalogs/imports/{existing.id}",
+                    created_at=existing.created_at,
+                )
+            await idempotency.release(db, idem_decision.record)
+            idem_decision = await idempotency.begin(
+                db,
+                org_id=org_id,
+                operation=idempotency.OP_CATALOG_IMPORT_CREATE,
+                key=idempotency_key,
+                request_fingerprint=idem_decision.record.request_fingerprint,
+            )
+
     try:
         catalog_import, upload_url = await create_import_job(
             db=db,
@@ -67,7 +124,18 @@ async def create_catalog_import(
             field_mapping=request.field_mapping,
         )
     except ValueError as e:
+        if idem_decision is not None:
+            await idempotency.release(db, idem_decision.record)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    except Exception:
+        if idem_decision is not None:
+            await idempotency.release(db, idem_decision.record)
+        raise
+
+    if idem_decision is not None:
+        await idempotency.complete(
+            db, idem_decision.record, {"import_id": str(catalog_import.id)}
+        )
 
     # Enqueue SQS worker job envelope
     queue_service.enqueue_import_job(
@@ -99,6 +167,7 @@ async def list_catalog_imports(
     limit: int = Query(20, ge=1, le=100),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     List ingestion jobs for active tenant.
@@ -118,6 +187,7 @@ async def get_catalog_import_status(
     import_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Blueprint Section 09 Contract: GET /v1/catalogs/imports/{id}
@@ -143,6 +213,7 @@ async def upload_direct_file(
     store_id: Optional[uuid.UUID] = None,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_WRITE)),
 ):
     """
     Direct multipart streaming file intake for local execution and frontend file uploads.
@@ -156,6 +227,11 @@ async def upload_direct_file(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Unsupported file format '.{ext}'. Supported formats: .csv, .xlsx",
         )
+
+    # AUD-003: store must belong to the caller's org (no cross-tenant substitution)
+    await require_optional_store_for_org(db, org_id, store_id)
+    if is_unset_store_id(store_id):
+        store_id = None
 
     import_id = uuid.uuid4()
     object_key = f"organizations/{org_id}/imports/{import_id}/raw.{ext}"
@@ -229,6 +305,7 @@ async def create_url_import(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_WRITE)),
 ):
     """
     Blueprint v1.1 Section 05 Contract: POST /v1/catalogs/url-imports
@@ -287,19 +364,28 @@ async def process_url_import_sync(
     import_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_WRITE)),
 ):
     """
     Direct synchronous execution of extraction and normalization for a queued batch.
     Used for immediate demo workflows and deterministic integration test suites.
-    force_claim steals any BackgroundTasks lease so items are not stranded (SW-004).
+
+    AUD-002: uses the normal atomic claim (QUEUED job or expired lease only). It can no
+    longer steal a live lease: if another worker/background task holds the job, this
+    call returns the current job state without reprocessing.
     """
-    await process_url_import_batch(
-        db=db,
-        org_id=org_id,
-        import_id=import_id,
-        claim_owner="sync-process",
-        force_claim=True,
-    )
+    try:
+        await process_url_import_batch(
+            db=db,
+            org_id=org_id,
+            import_id=import_id,
+            claim_owner=f"sync-{uuid.uuid4().hex[:12]}",
+        )
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"URL import job '{import_id}' not found",
+        )
     job_details = await get_url_import_job_details(db=db, org_id=org_id, import_id=import_id)
     if not job_details:
         raise HTTPException(
@@ -317,6 +403,7 @@ async def get_url_import_status(
     import_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Blueprint v1.1 Section 05 Contract: GET /v1/catalogs/url-imports/{id}
@@ -342,6 +429,7 @@ async def list_products(
     offset: int = Query(0, ge=0),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     List products in tenant catalog with their latest version snapshot.
@@ -379,6 +467,7 @@ async def get_product(
     product_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Get a single product in tenant catalog by ID.
@@ -414,6 +503,7 @@ async def get_product_issues(
     product_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ):
     """
     Blueprint Section 09 direct contract: GET /v1/products/{id}/issues

@@ -88,6 +88,10 @@ class CatalogImport(Base, TimestampMixin):
     claimed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     claim_owner: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
     lease_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    # AUD-002: fencing token (fresh per claim) + monotonically increasing generation.
+    # Result writes are only committed while claim_owner + lease_token still match.
+    lease_token: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    lease_generation: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     # Relationships
     url_items: Mapped[List["URLImportItem"]] = relationship(

@@ -348,3 +348,297 @@ async def test_controlled_publish_and_post_write_verification():
             await conn.run_sync(Base.metadata.drop_all)
         await async_engine.dispose()
 
+
+
+# ==============================================================================
+# AUD-006 / AUD-007 / AUD-009: destination binding, uncertain outcomes, idempotency
+# ==============================================================================
+
+from tests.support_remediation import db_context, make_org, make_store  # noqa: E402
+
+
+async def _publishable(client, sf, patch=None):
+    """Connect + sync mock Shopify, then create a PENDING_EXPORT changeset. Returns ids."""
+    await client.post("/v1/stores/shopify/connect", json={"shop_domain": "pilot-test-store.myshopify.com"})
+    await client.post("/v1/stores/shopify/sync", json={"max_products": 5})
+    async with sf() as session:
+        product = (await session.execute(select(Product))).scalars().first()
+        version = (
+            await session.execute(select(ProductVersion).where(ProductVersion.id == product.current_version_id))
+        ).scalars().first()
+        cs = ApprovedChangeset(
+            id=uuid.uuid4(),
+            org_id=product.org_id,
+            product_id=product.id,
+            source_version_id=version.id,
+            source_version_hash=version.checksum,
+            suggestion_id=uuid.uuid4(),
+            review_decision_id=uuid.uuid4(),
+            applied_patch=patch or {"title": "SoundMaster AcousticNoise Pro Wireless Headphones"},
+            status="PENDING_EXPORT",
+        )
+        session.add(cs)
+        await session.commit()
+        return {
+            "changeset_id": cs.id,
+            "product_id": product.id,
+            "store_id": product.store_id,
+            "org_id": product.org_id,
+        }
+
+
+@pytest.mark.asyncio
+async def test_publish_rejects_store_id_that_differs_from_product_store():
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        other_store = await make_store(sf, ids["org_id"], "shopify", "other-shop.myshopify.com")
+        calls = []
+
+        async def spy(self, external_id, patch):
+            calls.append(external_id)
+            return {}, []
+
+        import app.modules.delivery.shopify.client as client_mod
+
+        orig = client_mod.ShopifyClient.update_product
+        client_mod.ShopifyClient.update_product = spy
+        try:
+            res = await client.post(
+                "/v1/publish-jobs",
+                json={"changeset_id": str(ids["changeset_id"]), "store_id": str(other_store)},
+            )
+        finally:
+            client_mod.ShopifyClient.update_product = orig
+
+        assert res.status_code == 400, res.text
+        assert "mismatch" in res.json()["detail"].lower()
+        assert calls == []
+        async with sf() as db:
+            assert (await db.execute(select(PublishJob))).scalars().all() == []
+            cs = (await db.execute(select(ApprovedChangeset))).scalar_one()
+            assert cs.status == "PENDING_EXPORT"
+
+        # Cross-tenant store id is rejected the same way (never used as a destination)
+        other_org = await make_org(sf, "intruder")
+        foreign_store = await make_store(sf, other_org, "shopify")
+        res = await client.post(
+            "/v1/publish-jobs",
+            json={"changeset_id": str(ids["changeset_id"]), "store_id": str(foreign_store)},
+            headers={"X-Tenant-Id": str(ids["org_id"])},  # >1 org exists now: pin soft tenancy
+        )
+        assert res.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_publish_requires_same_org_shopify_store_bound_to_product():
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        async with sf() as db:
+            store = (await db.execute(select(Store).where(Store.id == ids["store_id"]))).scalar_one()
+            store.platform = "csv"
+            await db.commit()
+        res = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+        assert res.status_code == 400, res.text
+
+        async with sf() as db:
+            prod = (await db.execute(select(Product))).scalars().first()
+            store = (await db.execute(select(Store).where(Store.id == ids["store_id"]))).scalar_one()
+            store.platform = "shopify"
+            prod.store_id = None
+            await db.commit()
+        res = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+        assert res.status_code == 400, res.text
+
+
+@pytest.mark.asyncio
+async def test_before_state_and_intent_persisted_before_external_mutation():
+    import app.modules.delivery.shopify.client as client_mod
+
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        seen = {}
+
+        orig = client_mod.ShopifyClient.update_product
+
+        async def inspecting(self, external_id, patch):
+            async with sf() as other:
+                job = (await other.execute(select(PublishJob))).scalar_one()
+                seen["status"] = job.status
+                seen["before_state"] = job.before_state
+                seen["intent"] = job.mutation_intent
+            return await orig(self, external_id, patch)
+
+        client_mod.ShopifyClient.update_product = inspecting
+        try:
+            res = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+        finally:
+            client_mod.ShopifyClient.update_product = orig
+
+        assert res.status_code == 201 and res.json()["status"] == "SUCCEEDED"
+        assert seen["status"] == "APPLYING"
+        assert seen["before_state"] and "title" in seen["before_state"]
+        assert seen["intent"]["patch"] == {"title": "SoundMaster AcousticNoise Pro Wireless Headphones"}
+        assert seen["intent"]["store_id"] == str(ids["store_id"])
+
+
+@pytest.mark.asyncio
+async def test_runtime_error_during_mutation_is_uncertain_and_locks_changeset():
+    import app.modules.delivery.shopify.client as client_mod
+
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        orig = client_mod.ShopifyClient.update_product
+
+        async def timeout(self, external_id, patch):
+            raise RuntimeError("Shopify GraphQL unreachable: ReadTimeout")
+
+        client_mod.ShopifyClient.update_product = timeout
+        try:
+            res = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+            assert res.status_code == 201
+            body = res.json()
+            assert body["status"] == "UNCERTAIN"
+            assert body["verified_live"] is False
+            assert "may have been applied" in body["error_message"]
+
+            async with sf() as db:
+                job = (await db.execute(select(PublishJob))).scalar_one()
+                assert job.before_state and job.mutation_intent  # evidence survived
+                cs = (await db.execute(select(ApprovedChangeset))).scalar_one()
+                assert cs.status == "PUBLISH_UNCERTAIN"
+
+            # No second publisher may pick up an UNCERTAIN changeset (even once Shopify is healthy)
+            client_mod.ShopifyClient.update_product = orig
+            second = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+            assert second.status_code == 409, second.text
+            async with sf() as db:
+                assert len((await db.execute(select(PublishJob))).scalars().all()) == 1
+        finally:
+            client_mod.ShopifyClient.update_product = orig
+
+
+@pytest.mark.asyncio
+async def test_user_errors_are_definite_rejection_failed_and_retryable():
+    import app.modules.delivery.shopify.client as client_mod
+
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        orig = client_mod.ShopifyClient.update_product
+
+        async def reject(self, external_id, patch):
+            return {}, [{"field": ["title"], "message": "Title is too long"}]
+
+        client_mod.ShopifyClient.update_product = reject
+        try:
+            res = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+        finally:
+            client_mod.ShopifyClient.update_product = orig
+        assert res.json()["status"] == "FAILED"
+        async with sf() as db:
+            cs = (await db.execute(select(ApprovedChangeset))).scalar_one()
+            assert cs.status == "PENDING_EXPORT"  # unlocked: nothing was applied
+        retry = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+        assert retry.json()["status"] == "SUCCEEDED"
+
+
+@pytest.mark.asyncio
+async def test_parallel_publish_is_rejected_while_job_in_flight():
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        async with sf() as db:
+            db.add(
+                PublishJob(
+                    org_id=ids["org_id"],
+                    store_id=ids["store_id"],
+                    approved_changeset_id=ids["changeset_id"],
+                    status="APPLYING",
+                )
+            )
+            await db.commit()
+        res = await client.post("/v1/publish-jobs", json={"changeset_id": str(ids["changeset_id"])})
+        assert res.status_code == 409, res.text
+        assert "Parallel publish rejected" in res.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_publish_idempotency_replay_and_conflict_and_actor_recorded():
+    import app.modules.delivery.shopify.client as client_mod
+    from app.modules.delivery.shopify.writeback import ShopifyWritebackEngine
+
+    async with db_context() as (sf, client):
+        ids = await _publishable(client, sf)
+        n = {"calls": 0}
+        orig = client_mod.ShopifyClient.update_product
+
+        async def counting(self, external_id, patch):
+            n["calls"] += 1
+            return await orig(self, external_id, patch)
+
+        client_mod.ShopifyClient.update_product = counting
+        try:
+            headers = {"Idempotency-Key": "pub-1"}
+            body = {"changeset_id": str(ids["changeset_id"])}
+            first = await client.post("/v1/publish-jobs", json=body, headers=headers)
+            assert first.status_code == 201 and first.json()["status"] == "SUCCEEDED"
+            replay = await client.post("/v1/publish-jobs", json=body, headers=headers)
+            assert replay.status_code == 201
+            assert replay.json()["id"] == first.json()["id"]
+            assert n["calls"] == 1
+
+            conflict = await client.post(
+                "/v1/publish-jobs",
+                json={**body, "store_id": str(ids["store_id"])},
+                headers=headers,
+            )
+            assert conflict.status_code == 409
+            assert n["calls"] == 1
+        finally:
+            client_mod.ShopifyClient.update_product = orig
+
+        # actor threading (router passes the authenticated user id; direct call here)
+        ids2 = await _publishable_second(sf, ids)
+        async with sf() as db:
+            result = await ShopifyWritebackEngine.execute_controlled_publish(
+                db=db,
+                org_id=ids["org_id"],
+                changeset_id=ids2,
+                actor_id="user-1234",
+            )
+            assert result.status == "SUCCEEDED"
+            job = (
+                await db.execute(select(PublishJob).where(PublishJob.id == result.id))
+            ).scalar_one()
+            assert job.actor_id == "user-1234"
+            ev = (await db.execute(select(PublishEvent).order_by(PublishEvent.created_at.desc()))).scalars().first()
+            assert ev.actor == "user-1234"
+
+
+async def _publishable_second(sf, ids):
+    """New PENDING_EXPORT changeset on the (already published) product, pinned to live hash."""
+    async with sf() as session:
+        product = (await session.execute(select(Product))).scalars().first()
+        cs_old = (await session.execute(select(ApprovedChangeset))).scalars().first()
+        # Mock Shopify state changed by the first publish; re-pin hash to what preflight will compute.
+        from app.modules.delivery.shopify.client import ShopifyClient
+        from app.modules.delivery.shopify.sync import ShopifySyncEngine
+        from app.modules.review.invariants import ChangeSetInvariantEngine
+
+        store = (await session.execute(select(Store).where(Store.id == product.store_id))).scalar_one()
+        live = await ShopifyClient(
+            shop_domain=store.external_store_id, access_token=decrypt_token(store.encrypted_credentials_ref)
+        ).fetch_single_product(product.external_product_id)
+        live_hash = ChangeSetInvariantEngine.compute_canonical_hash(ShopifySyncEngine.normalize_shopify_product(live))
+        cs = ApprovedChangeset(
+            id=uuid.uuid4(),
+            org_id=product.org_id,
+            product_id=product.id,
+            source_version_id=cs_old.source_version_id,
+            source_version_hash=live_hash,
+            suggestion_id=uuid.uuid4(),
+            review_decision_id=uuid.uuid4(),
+            applied_patch={"title": "Another Approved Title"},
+            status="PENDING_EXPORT",
+        )
+        session.add(cs)
+        await session.commit()
+        return cs.id

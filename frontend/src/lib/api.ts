@@ -7,9 +7,76 @@ const API_BASE = "/api/v1";
 const TOKEN_KEY = "shelfwise_access_token";
 const AUTH_META_KEY = "shelfwise_auth_meta";
 
-export function getAccessToken(): string | null {
+/**
+ * AUD-011 — Browser session handling (see frontend/docs/hardening/AUTH.md)
+ *
+ * The access token is a Bearer JWT persisted in localStorage. This is readable
+ * by any script running on the origin, so an XSS bug would expose it. Mitigations
+ * in this client:
+ *   - the JWT `exp` claim is checked before every request; expired tokens are
+ *     cleared and the request fails locally with SESSION_EXPIRED_MESSAGE
+ *   - a 401 from the API clears token + auth meta
+ *   - `logout()` clears everything and notifies listeners (AUTH_CLEARED_EVENT)
+ *   - the UI never renders API/LLM content via dangerouslySetInnerHTML
+ * Phase 2: move to HttpOnly + Secure + SameSite cookies (needs backend support).
+ */
+
+export const SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in again.";
+/** Dispatched on `window` whenever stored credentials are cleared by the client. */
+export const AUTH_CLEARED_EVENT = "shelfwise:auth-cleared";
+/** Treat tokens expiring within this window as already expired (clock skew). */
+const EXPIRY_SKEW_SECONDS = 5;
+
+export class ApiError extends Error {
+  status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** Decode the `exp` claim (seconds since epoch) from a JWT without verifying it. */
+export function getTokenExpiry(token: string): number | null {
+  try {
+    const part = token.split(".")[1];
+    if (!part) return null;
+    const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const payload = JSON.parse(atob(padded));
+    return typeof payload?.exp === "number" ? payload.exp : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True only when the token carries an `exp` that is in the past (tokens without `exp` are not treated as expired). */
+export function isTokenExpired(token: string, nowMs: number = Date.now()): boolean {
+  const exp = getTokenExpiry(token);
+  if (exp === null) return false;
+  return exp - EXPIRY_SKEW_SECONDS <= Math.floor(nowMs / 1000);
+}
+
+function notifyAuthCleared(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(AUTH_CLEARED_EVENT));
+}
+
+/** Raw read; does not enforce expiry. */
+function readStoredToken(): string | null {
   if (typeof window === "undefined") return null;
   return localStorage.getItem(TOKEN_KEY);
+}
+
+/** Returns the stored token, or null (and clears storage) if it has expired. */
+export function getAccessToken(): string | null {
+  const token = readStoredToken();
+  if (!token) return null;
+  if (isTokenExpired(token)) {
+    clearAuth();
+    return null;
+  }
+  return token;
 }
 
 export function setAccessToken(token: string | null, meta?: AuthSession | null): void {
@@ -23,6 +90,12 @@ export function setAccessToken(token: string | null, meta?: AuthSession | null):
 
 export function getAuthMeta(): AuthSession | null {
   if (typeof window === "undefined") return null;
+  // Drop stale meta together with an expired token.
+  const token = readStoredToken();
+  if (token && isTokenExpired(token)) {
+    clearAuth();
+    return null;
+  }
   const raw = localStorage.getItem(AUTH_META_KEY);
   if (!raw) return null;
   try {
@@ -32,8 +105,17 @@ export function getAuthMeta(): AuthSession | null {
   }
 }
 
+/** Clear token + auth meta and notify listeners. */
 export function clearAuth(): void {
+  const had = typeof window !== "undefined" && readStoredToken() !== null;
   setAccessToken(null, null);
+  if (had) notifyAuthCleared();
+}
+
+/** Explicit user logout: always clears credentials and notifies listeners. */
+export function logout(): void {
+  setAccessToken(null, null);
+  notifyAuthCleared();
 }
 
 async function request<T>(
@@ -45,7 +127,11 @@ async function request<T>(
     headers.set("Content-Type", "application/json");
   }
 
-  const token = getAccessToken();
+  const hadStoredToken = readStoredToken() !== null;
+  const token = getAccessToken(); // clears + returns null when expired
+  if (hadStoredToken && !token && !headers.has("Authorization")) {
+    throw new ApiError(SESSION_EXPIRED_MESSAGE, 401);
+  }
   if (token && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${token}`);
   }
@@ -69,9 +155,10 @@ async function request<T>(
           .join("; ");
       } else if (body?.message) detail = body.message;
     } catch {
-      // ignore parse errors
+      // Non-JSON error body: keep the generic status-based message above.
     }
-    throw new Error(detail);
+    if (res.status === 401 && token) detail = detail.startsWith("Request failed") ? SESSION_EXPIRED_MESSAGE : detail;
+    throw new ApiError(detail, res.status);
   }
 
   if (res.status === 204) return undefined as T;
@@ -583,7 +670,9 @@ export async function fetchExports(
 /** Authenticated blob download (SW-013) — never open unauthenticated absolute backend URLs. */
 export async function downloadExportFile(exportId: string): Promise<void> {
   const headers = new Headers();
+  const hadStoredToken = readStoredToken() !== null;
   const token = getAccessToken();
+  if (hadStoredToken && !token) throw new ApiError(SESSION_EXPIRED_MESSAGE, 401);
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
   const res = await fetch(`${API_BASE}/exports/${exportId}/download`, {
@@ -597,9 +686,9 @@ export async function downloadExportFile(exportId: string): Promise<void> {
       const body = await res.json();
       if (typeof body?.detail === "string") detail = body.detail;
     } catch {
-      // ignore
+      // Non-JSON error body: keep the generic status-based message.
     }
-    throw new Error(detail);
+    throw new ApiError(detail, res.status);
   }
 
   const blob = await res.blob();

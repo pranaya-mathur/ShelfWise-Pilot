@@ -77,6 +77,7 @@ async def list_approved_changesets(
     offset: int = Query(0, ge=0),
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> List[ApprovedChangesetResponse]:
     """
     Retrieves approved changesets for downstream export and publish workers.
@@ -101,6 +102,7 @@ async def verify_changeset_invariants(
     changeset_id: uuid.UUID,
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> ChangesetVerificationResult:
     """
     Evaluates changeset invariants against live catalog state.
@@ -121,6 +123,7 @@ async def verify_changeset_invariants(
 async def get_review_summary(
     org_id: uuid.UUID = Depends(get_current_org_id),
     db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_READ)),
 ) -> ReviewSummaryResponse:
     """
     Returns high-level statistics for the review queue.

@@ -83,6 +83,7 @@ export default function ImportModal({
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
   // Active Job & Live Progress Ledger state
+  const [pollError, setPollError] = useState<string | null>(null);
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [jobStatus, setJobStatus] = useState<URLImportJobStatus | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
@@ -145,10 +146,14 @@ export default function ImportModal({
     if (!activeJobId) return;
 
     let isMounted = true;
+    let inFlight = false; // stale-response / overlap guard
     const interval = setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
       try {
         const status = await fetchUrlImportStatus(activeJobId);
         if (!isMounted) return;
+        setPollError(null);
         setJobStatus(status);
 
         // Check terminal state
@@ -165,8 +170,11 @@ export default function ImportModal({
         }
       } catch (err: any) {
         clearInterval(interval);
+        if (!isMounted) return;
         setIsSubmitting(false);
-        setBulkError(err?.message || "Lost connection while tracking import progress");
+        setPollError(err?.message || "Lost connection while tracking import progress");
+      } finally {
+        inFlight = false;
       }
     }, 1500);
 
@@ -253,14 +261,21 @@ export default function ImportModal({
   };
 
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedUrl(text);
-    setTimeout(() => setCopiedUrl(null), 2000);
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedUrl(text);
+        setTimeout(() => setCopiedUrl(null), 2000);
+      })
+      .catch(() => {
+        setPollError("Could not copy to clipboard. Copy the URL manually.");
+      });
   };
 
   const handleResetToNewImport = () => {
     setActiveJobId(null);
     setJobStatus(null);
+    setPollError(null);
     setSelectedErrorItem(null);
     setSingleUrl("");
     setBulkText("");
@@ -347,6 +362,15 @@ export default function ImportModal({
               Feed
             </span>
           </button>
+        </div>
+      )}
+
+      {pollError && (
+        <div
+          role="alert"
+          className="p-3 rounded-lg bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/20 text-xs text-rose-700 dark:text-rose-300"
+        >
+          {pollError}
         </div>
       )}
 

@@ -13,6 +13,7 @@ import app.modules.generation.models  # noqa: F401
 import app.modules.review.models      # noqa: F401
 import app.modules.delivery.models    # noqa: F401
 import app.modules.delivery.shopify.models  # noqa: F401
+import app.core.idempotency  # noqa: F401  (idempotency_records, AUD-007)
 
 from app.modules.identity.router import router as workspace_router
 from app.modules.identity.auth_router import router as auth_router
