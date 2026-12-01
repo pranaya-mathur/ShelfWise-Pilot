@@ -126,8 +126,10 @@ Commands and counts (representative, not fabricated):
 |---|---|
 | Baseline | `bfe0d72fc789cf20376d1af7f415b8bd690f45f7` |
 | Working branch | `fix/shelfwise-phase4-closure` |
-| Checkpoint commits | `ad2b1fe` CLOSE-001/002 · `f609bd8` CLOSE-003 · `39e8040` CLOSE-004 · `dc2ec3f` CLOSE-005 · `166235a` CLOSE-006 · *(CLOSE-007/008 commits follow)* |
+| Checkpoint commits | `ad2b1fe` CLOSE-001/002 · `f609bd8` CLOSE-003 · `39e8040` CLOSE-004 · `dc2ec3f` CLOSE-005 · `166235a` CLOSE-006 · `c57b5ee` CLOSE-007 · `7862ba6` CLOSE-008 |
+| Final commit | `7862ba6` |
 | Migrations | None beyond `0015` |
+| Working tree | Clean on branch after closure commits |
 | Auto-merge / deploy | **Not performed** |
 
 ---
