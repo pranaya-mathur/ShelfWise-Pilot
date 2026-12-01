@@ -24,6 +24,15 @@ from app.modules.catalog.service import FILE_IMPORT_LEASE_SECONDS, process_inges
 from app.core.database import async_engine
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+# Ensure relationship mappers resolve in the worker process (no FastAPI import graph).
+import app.modules.generation.models  # noqa: F401
+import app.modules.review.models  # noqa: F401
+import app.modules.delivery.models  # noqa: F401
+import app.modules.jobs.models  # noqa: F401
+import app.modules.acquisition.models  # noqa: F401
+import app.modules.commercial.models  # noqa: F401
+import app.modules.mcp.models  # noqa: F401
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] (Worker) %(message)s",
@@ -202,7 +211,11 @@ async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, ses
                 queue_service.delete_message(receipt_handle)
                 return True
 
-            handler = get_handler(job.job_type)
+            job_type = job.job_type
+            # Capture scalars before the handler — nested commits expire the ORM
+            # instance and lazy refresh under asyncpg raises MissingGreenlet.
+            progress_total = max(int(job.progress_total or 0), 1)
+            handler = get_handler(job_type)
             if handler is None:
                 # Unregistered job types must NOT be marked COMPLETED without work.
                 await job_service.complete_job(
@@ -213,15 +226,17 @@ async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, ses
                     status_value="FAILED",
                     error_code="UNSUPPORTED_HANDLER",
                     error_message=(
-                        f"Job type '{job.job_type}' has no registered executable handler"
+                        f"Job type '{job_type}' has no registered executable handler"
                     ),
-                    result_summary={"handler": "none", "job_type": job.job_type},
+                    result_summary={"handler": "none", "job_type": job_type},
                 )
                 queue_service.delete_message(receipt_handle)
                 return True
 
             outcome = await handler(db, job)
-            progress_total = max(int(job.progress_total or 0), 1)
+            # Nested handler commits expire the claim instance; re-load by PK.
+            job = await job_service.get_job(db, org_id=org_id, job_id=job_id) or job
+            progress_total = max(int(getattr(job, "progress_total", 0) or 0), progress_total, 1)
             await job_service.update_progress(
                 db,
                 job=job,
@@ -249,6 +264,9 @@ async def process_durable_job(envelope: Dict[str, Any], receipt_handle: str, ses
         except Exception as e:
             logger.exception(f"Durable job '{job_id}' failed: {e}")
             try:
+                fresh = await job_service.get_job(db, org_id=org_id, job_id=job_id)
+                if fresh is not None:
+                    job = fresh
                 await job_service.complete_job(
                     db,
                     job=job,

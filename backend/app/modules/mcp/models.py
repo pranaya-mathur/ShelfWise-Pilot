@@ -13,7 +13,24 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base, TimestampMixin
 
 
-class McpOAuthClient(Base, TimestampMixin):
+def _utc_now() -> datetime:
+    from datetime import timezone
+
+    return datetime.now(timezone.utc)
+
+
+class _McpUpdatedAtMixin:
+    """0015 MCP tables require updated_at; core TimestampMixin only maps created_at."""
+
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=_utc_now,
+        onupdate=_utc_now,
+    )
+
+
+class McpOAuthClient(Base, TimestampMixin, _McpUpdatedAtMixin):
     __tablename__ = "mcp_oauth_clients"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -34,7 +51,7 @@ class McpOAuthClient(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
 
-class McpOAuthAuthCode(Base, TimestampMixin):
+class McpOAuthAuthCode(Base, TimestampMixin, _McpUpdatedAtMixin):
     __tablename__ = "mcp_oauth_auth_codes"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -56,7 +73,7 @@ class McpOAuthAuthCode(Base, TimestampMixin):
     role: Mapped[str] = mapped_column(String(50), nullable=False, default="viewer")
 
 
-class McpOAuthRefreshToken(Base, TimestampMixin):
+class McpOAuthRefreshToken(Base, TimestampMixin, _McpUpdatedAtMixin):
     __tablename__ = "mcp_oauth_refresh_tokens"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -75,7 +92,7 @@ class McpOAuthRefreshToken(Base, TimestampMixin):
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class McpOAuthConsent(Base, TimestampMixin):
+class McpOAuthConsent(Base, TimestampMixin, _McpUpdatedAtMixin):
     __tablename__ = "mcp_oauth_consents"
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)

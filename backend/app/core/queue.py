@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import queue
 from typing import Any, Dict, List, Optional
 import boto3
@@ -11,6 +12,11 @@ logger = logging.getLogger("queue")
 
 class QueueDispatchError(RuntimeError):
     """Raised when durable queue submission fails and local fallback is not allowed."""
+
+
+def _pytest_active() -> bool:
+    """True while a pytest test is executing (isolates from shared LocalStack/Docker workers)."""
+    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
 
 class QueueService:
@@ -37,6 +43,15 @@ class QueueService:
             self.sqs_client = None
             logger.info("QueueService running in Local Queue mode")
 
+    def _use_process_local_queue(self) -> bool:
+        if self.use_mock or not self.sqs_client:
+            return True
+        # Pytest must not publish into a shared LocalStack queue consumed by Docker workers
+        # against a different database.
+        if _pytest_active() or os.environ.get("SHELFWISE_QUEUE_TRANSPORT", "").lower() == "local":
+            return True
+        return False
+
     def enqueue_import_job(
         self,
         envelope: Dict[str, Any],
@@ -53,9 +68,16 @@ class QueueService:
         payload = json.dumps(envelope)
         if allow_local_fallback is None:
             # Local mode is intentional when AWS credentials are absent.
-            allow_local_fallback = self.use_mock or not self.sqs_client
+            # In ENVIRONMENT=local, unreachable LocalStack/SQS may also fall back so
+            # same-process workers can still execute without claiming fake SQS success.
+            allow_local_fallback = (
+                self.use_mock
+                or not self.sqs_client
+                or settings.ENVIRONMENT == "local"
+                or _pytest_active()
+            )
 
-        if self.use_mock or not self.sqs_client:
+        if self._use_process_local_queue():
             msg_id = f"local_msg_{envelope.get('correlation_id', '0')}"
             self._local_import_queue.put({"ReceiptHandle": msg_id, "Body": payload})
             logger.info(
@@ -95,7 +117,7 @@ class QueueService:
         """
         Long-poll messages from SQS import queue (Blueprint Section 12).
         """
-        if self.use_mock or not self.sqs_client:
+        if self._use_process_local_queue():
             messages = []
             try:
                 # Non-blocking get for local queue
@@ -121,7 +143,7 @@ class QueueService:
         """
         Delete processed message from SQS queue.
         """
-        if self.use_mock or not self.sqs_client:
+        if self._use_process_local_queue():
             return
 
         try:
@@ -138,7 +160,7 @@ class QueueService:
         """
         payload = json.dumps({"envelope": envelope, "error_reason": error_reason})
 
-        if self.use_mock or not self.sqs_client:
+        if self._use_process_local_queue():
             self._local_dlq.put(payload)
             logger.warning(f"Routed message to local DLQ: {envelope.get('import_id')}")
             return
