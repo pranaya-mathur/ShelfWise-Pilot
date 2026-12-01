@@ -11,14 +11,17 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Sequence
 from urllib.parse import urlencode, urlparse
 
+import base64
+import html
+
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from fastapi import HTTPException
 
-from app.modules.identity.models import Membership, User
+from app.modules.identity.models import Membership, Organization, User
 from app.modules.identity.security import verify_password
 from app.modules.mcp.models import (
     McpOAuthAuthCode,
@@ -92,6 +95,8 @@ async def register_client(
     cleaned = [u for u in redirect_uris if redirect_uri_allowed(u)]
     if not cleaned:
         raise ValueError("No allowed redirect_uris")
+    # Claude connector uses public PKCE clients. Confidential methods are supported
+    # only when a secret is issued and later validated at the token endpoint.
     if token_endpoint_auth_method not in ("none", "client_secret_post", "client_secret_basic"):
         raise ValueError("Unsupported token_endpoint_auth_method")
     scopes = parse_scopes(scope or DEFAULT_CLIENT_SCOPES)
@@ -157,10 +162,11 @@ async def issue_authorization_code(
     registered = list(client.redirect_uris or [])
     if redirect_uri not in registered or not redirect_uri_allowed(redirect_uri, registered):
         raise ValueError("redirect_uri not allowed")
-    requested = parse_scopes(scope) or parse_scopes(client.scope)
-    granted = intersect_scopes_with_rbac(requested, role)
-    if not granted:
-        raise ValueError("No scopes granted after RBAC intersection")
+    granted_scope = effective_grant_scopes(
+        requested_or_prior=scope or client.scope,
+        client=client,
+        role=role,
+    )
     expected_resource = mcp_resource_url()
     if resource and resource.rstrip("/") != expected_resource.rstrip("/"):
         raise ValueError("resource audience mismatch")
@@ -172,7 +178,7 @@ async def issue_authorization_code(
         user_id=user.id,
         org_id=org_id,
         redirect_uri=redirect_uri,
-        scope=" ".join(sorted(granted)),
+        scope=granted_scope,
         code_challenge=code_challenge,
         code_challenge_method="S256",
         resource=resource or expected_resource,
@@ -184,7 +190,7 @@ async def issue_authorization_code(
         user_id=user.id,
         org_id=org_id,
         client_id=client.client_id,
-        scope=row.scope,
+        scope=granted_scope,
     )
     db.add(consent)
     await db.flush()
@@ -202,6 +208,19 @@ async def authenticate_user(db: AsyncSession, email: str, password: str) -> User
     return user
 
 
+async def list_active_memberships(db: AsyncSession, user_id: uuid.UUID) -> List[Membership]:
+    return list(
+        (
+            await db.execute(
+                select(Membership).where(
+                    Membership.user_id == user_id,
+                    Membership.status == "active",
+                )
+            )
+        ).scalars().all()
+    )
+
+
 async def resolve_membership(
     db: AsyncSession, user_id: uuid.UUID, org_id: Optional[uuid.UUID]
 ) -> Membership:
@@ -215,12 +234,81 @@ async def resolve_membership(
     if not rows:
         raise ValueError("No active organization membership")
     if org_id:
-        return rows[0]
-    # Explicit active org required when multiple — pick first deterministic for local;
-    # production clients should pass org_id.
-    if len(rows) > 1 and settings.ENVIRONMENT != "local":
-        raise ValueError("org_id required when user has multiple memberships")
-    return rows[0]
+        membership = rows[0]
+    else:
+        # Explicit workspace selection required when the user has multiple orgs.
+        if len(rows) > 1:
+            raise ValueError("org_id required when user has multiple memberships")
+        membership = rows[0]
+
+    org = (
+        await db.execute(select(Organization).where(Organization.id == membership.org_id))
+    ).scalar_one_or_none()
+    if not org or org.status != "active":
+        raise ValueError("Organization inactive or revoked")
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user or user.status != "active":
+        raise ValueError("User inactive or revoked")
+    return membership
+
+
+async def recheck_grant_principal(
+    db: AsyncSession, *, user_id: uuid.UUID, org_id: uuid.UUID
+) -> Membership:
+    """Live membership + role for refresh / token minting."""
+    return await resolve_membership(db, user_id, org_id)
+
+
+def effective_grant_scopes(
+    *,
+    requested_or_prior: str,
+    client: McpOAuthClient,
+    role: str,
+) -> str:
+    requested = parse_scopes(requested_or_prior) or parse_scopes(client.scope)
+    registered = parse_scopes(client.scope) or set(ALL_SCOPES)
+    narrowed = requested & registered
+    granted = intersect_scopes_with_rbac(narrowed, role)
+    if not granted:
+        raise ValueError("No scopes granted after RBAC intersection")
+    return " ".join(sorted(granted))
+
+
+async def authenticate_oauth_client(
+    db: AsyncSession,
+    *,
+    client_id: str,
+    client_secret: Optional[str] = None,
+    authorization_header: Optional[str] = None,
+) -> McpOAuthClient:
+    """Enforce the client's registered token_endpoint_auth_method."""
+    client = await get_client(db, client_id)
+    if not client:
+        raise ValueError("invalid_client")
+    method = (client.token_endpoint_auth_method or "none").strip()
+    if method == "none":
+        return client
+
+    secret = client_secret
+    if method == "client_secret_basic" and authorization_header:
+        if authorization_header.lower().startswith("basic "):
+            try:
+                decoded = base64.b64decode(authorization_header[6:].strip()).decode("utf-8")
+                cid, _, sec = decoded.partition(":")
+                if cid != client_id:
+                    raise ValueError("invalid_client")
+                secret = sec
+            except Exception as exc:
+                raise ValueError("invalid_client") from exc
+
+    if method in ("client_secret_post", "client_secret_basic"):
+        if not secret or not client.client_secret_hash:
+            raise ValueError("invalid_client")
+        if not secrets.compare_digest(hash_token(secret), client.client_secret_hash):
+            raise ValueError("invalid_client")
+        return client
+
+    raise ValueError("invalid_client")
 
 
 async def exchange_code_for_tokens(
@@ -231,17 +319,21 @@ async def exchange_code_for_tokens(
     redirect_uri: str,
     code_verifier: str,
     resource: Optional[str] = None,
+    client_secret: Optional[str] = None,
+    authorization_header: Optional[str] = None,
 ) -> Dict[str, Any]:
-    client = await get_client(db, client_id)
-    if not client:
-        raise ValueError("invalid_client")
+    client = await authenticate_oauth_client(
+        db,
+        client_id=client_id,
+        client_secret=client_secret,
+        authorization_header=authorization_header,
+    )
+    code_hash = hash_token(code)
     row = (
-        await db.execute(
-            select(McpOAuthAuthCode).where(McpOAuthAuthCode.code_hash == hash_token(code))
-        )
+        await db.execute(select(McpOAuthAuthCode).where(McpOAuthAuthCode.code_hash == code_hash))
     ).scalar_one_or_none()
     now = datetime.now(timezone.utc)
-    if not row or row.consumed_at is not None:
+    if not row:
         raise ValueError("invalid_grant")
     exp = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
     if exp < now:
@@ -253,13 +345,30 @@ async def exchange_code_for_tokens(
     if resource and row.resource and resource.rstrip("/") != row.resource.rstrip("/"):
         raise ValueError("invalid_target")
 
-    row.consumed_at = now
+    # Atomic single-use consumption (PostgreSQL + SQLite conditional update).
+    consumed = await db.execute(
+        update(McpOAuthAuthCode)
+        .where(
+            McpOAuthAuthCode.id == row.id,
+            McpOAuthAuthCode.consumed_at.is_(None),
+        )
+        .values(consumed_at=now)
+    )
+    if consumed.rowcount != 1:
+        raise ValueError("invalid_grant")
+
+    membership = await recheck_grant_principal(db, user_id=row.user_id, org_id=row.org_id)
+    scope = effective_grant_scopes(
+        requested_or_prior=row.scope,
+        client=client,
+        role=membership.role,
+    )
     access = create_mcp_access_token(
         user_id=row.user_id,
         org_id=row.org_id,
-        role=row.role,
+        role=membership.role,
         client_id=client_id,
-        scopes=row.scope,
+        scopes=scope,
     )
     refresh_raw = new_opaque_token(40)
     refresh = McpOAuthRefreshToken(
@@ -267,8 +376,8 @@ async def exchange_code_for_tokens(
         client_id=client_id,
         user_id=row.user_id,
         org_id=row.org_id,
-        scope=row.scope,
-        role=row.role,
+        scope=scope,
+        role=membership.role,
         resource=row.resource,
         expires_at=now + timedelta(days=settings.MCP_REFRESH_TOKEN_EXPIRE_DAYS),
     )
@@ -279,7 +388,7 @@ async def exchange_code_for_tokens(
         "token_type": "Bearer",
         "expires_in": settings.MCP_ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         "refresh_token": refresh_raw,
-        "scope": row.scope,
+        "scope": scope,
     }
 
 
@@ -288,33 +397,58 @@ async def refresh_tokens(
     *,
     client_id: str,
     refresh_token: str,
+    client_secret: Optional[str] = None,
+    authorization_header: Optional[str] = None,
 ) -> Dict[str, Any]:
-    client = await get_client(db, client_id)
-    if not client:
-        raise ValueError("invalid_client")
+    client = await authenticate_oauth_client(
+        db,
+        client_id=client_id,
+        client_secret=client_secret,
+        authorization_header=authorization_header,
+    )
+    token_hash = hash_token(refresh_token)
     row = (
         await db.execute(
-            select(McpOAuthRefreshToken).where(
-                McpOAuthRefreshToken.token_hash == hash_token(refresh_token)
-            )
+            select(McpOAuthRefreshToken).where(McpOAuthRefreshToken.token_hash == token_hash)
         )
     ).scalar_one_or_none()
     now = datetime.now(timezone.utc)
-    if not row or row.revoked_at is not None:
+    if not row:
         raise ValueError("invalid_grant")
     exp = row.expires_at if row.expires_at.tzinfo else row.expires_at.replace(tzinfo=timezone.utc)
     if exp < now:
         raise ValueError("invalid_grant")
     if row.client_id != client_id:
         raise ValueError("invalid_grant")
-    # Rotate refresh token
-    row.revoked_at = now
+
+    # Atomic refresh rotation — concurrent reuse cannot succeed twice.
+    rotated = await db.execute(
+        update(McpOAuthRefreshToken)
+        .where(
+            McpOAuthRefreshToken.id == row.id,
+            McpOAuthRefreshToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    if rotated.rowcount != 1:
+        raise ValueError("invalid_grant")
+
+    try:
+        membership = await recheck_grant_principal(db, user_id=row.user_id, org_id=row.org_id)
+        scope = effective_grant_scopes(
+            requested_or_prior=row.scope,
+            client=client,
+            role=membership.role,
+        )
+    except ValueError as exc:
+        raise ValueError("invalid_grant") from exc
+
     access = create_mcp_access_token(
         user_id=row.user_id,
         org_id=row.org_id,
-        role=row.role,
+        role=membership.role,
         client_id=client_id,
-        scopes=row.scope,
+        scopes=scope,
     )
     new_raw = new_opaque_token(40)
     db.add(
@@ -323,8 +457,8 @@ async def refresh_tokens(
             client_id=client_id,
             user_id=row.user_id,
             org_id=row.org_id,
-            scope=row.scope,
-            role=row.role,
+            scope=scope,
+            role=membership.role,
             resource=row.resource,
             expires_at=now + timedelta(days=settings.MCP_REFRESH_TOKEN_EXPIRE_DAYS),
         )
@@ -335,8 +469,12 @@ async def refresh_tokens(
         "token_type": "Bearer",
         "expires_in": settings.MCP_ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         "refresh_token": new_raw,
-        "scope": row.scope,
+        "scope": scope,
     }
+
+
+def escape_html(value: Any) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
 
 
 async def revoke_token(db: AsyncSession, token: str) -> None:
