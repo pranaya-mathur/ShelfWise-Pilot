@@ -1,0 +1,136 @@
+{
+  "label": "SYNTHETIC DEMO DATA - not real merchant data",
+  "counts": {
+    "organizations": 2,
+    "data_sources": 3,
+    "categories": 5,
+    "products_org_a": 120,
+    "products_org_b": 12,
+    "variants": 320,
+    "conflicting_evidence_rows": 8,
+    "products_by_category_org_a": {
+      "Electronics": 24,
+      "Apparel": 24,
+      "Beauty": 24,
+      "Furniture": 24,
+      "General": 24
+    }
+  },
+  "passed": true,
+  "steps": [
+    {
+      "step": "fixture: 2 orgs, 3 sources, 5 categories, >=100 products, variants, conflicts",
+      "ok": true,
+      "detail": "{'organizations': 2, 'data_sources': 3, 'categories': 5, 'products_org_a': 120, 'products_org_b': 12, 'variants': 320, 'conflicting_evidence_rows': 8, 'products_by_category_org_a': {'Electronics': 24, 'Apparel': 24, 'Beauty': 24, 'Furniture': 24, 'General': 24}}",
+      "seconds": 0.219
+    },
+    {
+      "step": "tenancy: org B cannot see org A catalog",
+      "ok": true,
+      "detail": "A=120 B=12 foreign=404",
+      "seconds": 0.025
+    },
+    {
+      "step": "audit v1.0.0 reproducible",
+      "ok": true,
+      "detail": "90",
+      "seconds": 0.173
+    },
+    {
+      "step": "audit v2.0.0 with coverage + all 5 category packs",
+      "ok": true,
+      "detail": "{'packs': {'electronics': 24, 'apparel': 24, 'beauty': 24, 'furniture': 28, 'general': 20}, 'evaluated_ratio': 0.8327, 'score': 87}",
+      "seconds": 0.129
+    },
+    {
+      "step": "SEO intelligence is on-page only (no volume data)",
+      "ok": true,
+      "detail": "80",
+      "seconds": 0.036
+    },
+    {
+      "step": "open evidence conflicts present",
+      "ok": true,
+      "detail": "8",
+      "seconds": 0.002
+    },
+    {
+      "step": "conflict resolution requires a note",
+      "ok": true,
+      "detail": "",
+      "seconds": 0.004
+    },
+    {
+      "step": "monitoring scan creates events once (dedupe)",
+      "ok": true,
+      "detail": "{'scan': {'lookback_days': 7, 'conditions_detected': 7, 'new_events': 7, 'auto_resolved': 0}, 'events': 7}",
+      "seconds": 0.019
+    },
+    {
+      "step": "acknowledge + resolve event",
+      "ok": true,
+      "detail": "",
+      "seconds": 0.004
+    },
+    {
+      "step": "brand policy created and pinned in audit v2",
+      "ok": true,
+      "detail": "201",
+      "seconds": 0.131
+    },
+    {
+      "step": "AI generation produced grounded suggestions (mock provider)",
+      "ok": true,
+      "detail": "{'pending': 10, 'blocked': 0}",
+      "seconds": 0.056
+    },
+    {
+      "step": "review approve -> pinned changeset verifies",
+      "ok": true,
+      "detail": "{'changeset_id': '9a26d349-ccf0-475c-be0a-4b3233f340ca', 'is_valid': True, 'status': 'PENDING_EXPORT', 'version_drift_detected': False, 'current_version_seq': 1, 'expected_version_seq': 1, 'checksum_match': True, 'details': 'All invariants satisfied: Cryptographic hash matches active product version.'}",
+      "seconds": 0.007
+    },
+    {
+      "step": "CSV export of approved changes",
+      "ok": true,
+      "detail": "201",
+      "seconds": 0.061
+    },
+    {
+      "step": "Shopify (mock) connect + sync",
+      "ok": true,
+      "detail": "200",
+      "seconds": 0.021
+    },
+    {
+      "step": "publish through controlled writeback (mock Shopify)",
+      "ok": true,
+      "detail": "{\"id\":\"465f66fc-526c-4760-9da2-db548754bab7\",\"org_id\":\"364d3a92-0cc8-417d-9b3d-baf9cab03384\",\"store_id\":\"eb06c520-a732-4617-9c47-d0d0a4762109\",\"approved_changeset_id\":\"ec5426de-ea04-4be7-a869-b5b5266f",
+      "seconds": 0.024
+    },
+    {
+      "step": "post-publish: new version + re-audit linked to PublishEvent",
+      "ok": true,
+      "detail": "{'score_before': 64, 'score_after': 74, 'status': 'VERIFIED'}",
+      "seconds": 0.002
+    },
+    {
+      "step": "governed rollback executed through writeback",
+      "ok": true,
+      "detail": "{\"rollback_changeset_id\":\"a964e6d3-fda3-49b1-8705-4f705ac7468e\",\"source_job_id\":\"465f66fc-526c-4760-9da2-db548754bab7\",\"fields\":[\"title\"],\"status\":\"PUBLISHED\",\"executed\":true,\"publish_job\":{\"id\":\"e254",
+      "seconds": 0.014
+    },
+    {
+      "step": "impact analytics from persisted events only (no revenue)",
+      "ok": true,
+      "detail": "{'quality': {'checks_with_scores': 1, 'avg_score_before': 64.0, 'avg_score_after': 74.0, 'avg_score_delta': 10.0, 'improved': 1, 'regressed': 0, 'unchanged': 0, 'net_issues_resolved': 2}, 'products': 123}",
+      "seconds": 0.006
+    },
+    {
+      "step": "tenancy: org B sees none of org A's events/analytics/conflicts/policies/publishes",
+      "ok": true,
+      "detail": "",
+      "seconds": 0.006
+    }
+  ]
+}

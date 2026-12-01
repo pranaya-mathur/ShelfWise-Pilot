@@ -10,8 +10,8 @@ import PipelineStatus from "@/components/PipelineStatus";
 import SuggestionQueue from "@/components/SuggestionQueue";
 import ExportModal from "@/components/ExportModal";
 import ImportModal from "@/components/ImportModal";
-import ShopifyConnectCard from "@/components/ShopifyConnectCard";
-import PilotReadinessCard from "@/components/PilotReadinessCard";
+import IntegrationsWorkspace from "@/components/IntegrationsWorkspace";
+import SettingsWorkspace from "@/components/SettingsWorkspace";
 import ProductCatalog from "@/components/ProductCatalog";
 import JobCenter from "@/components/JobCenter";
 import DataSourcesWorkspace from "@/components/DataSourcesWorkspace";
@@ -192,7 +192,7 @@ export default function Home() {
     switch (activeTab) {
       case "dashboard":
         return {
-          title: "Catalog Overview",
+          title: "Overview",
           desc: "High-level summary of your product catalog quality, health, and optimization progress.",
         };
       case "catalog":
@@ -252,13 +252,13 @@ export default function Home() {
         };
       case "review":
         return {
-          title: "Review & Approve Improvements",
+          title: "Review",
           desc: "Approve or refine smart AI recommendations before applying them to your store.",
         };
       case "shopify":
         return {
-          title: "Shopify Store Sync",
-          desc: "Synchronize catalog listings and publish approved updates directly to your Shopify store.",
+          title: "Integrations",
+          desc: "Connect Shopify, synchronize catalog listings and publish approved updates to your store.",
         };
       case "reports":
         return {
@@ -267,8 +267,8 @@ export default function Home() {
         };
       case "settings":
         return {
-          title: "Quality Safeguards",
-          desc: "Operational monitoring, safety boundaries, and automated store protection policies.",
+          title: "Settings",
+          desc: "Workspace, quota, AI usage, effective brand policy, field writeback rules and system safeguards.",
         };
       default:
         return {
@@ -531,7 +531,7 @@ export default function Home() {
                           </div>
                           <div>
                             <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                              Shopify Store Sync
+                              Integrations (Shopify)
                             </div>
                             <div className="text-[11px] text-slate-500 dark:text-slate-400">
                               Publish approved updates to store
@@ -611,7 +611,7 @@ export default function Home() {
             </div>
           )}
 
-          {/* TAB 4: REVIEW & APPROVE */}
+          {/* TAB 4: REVIEW */}
           {activeTab === "review" && (
             <div className="space-y-6">
               <SuggestionQueue
@@ -625,10 +625,10 @@ export default function Home() {
             </div>
           )}
 
-          {/* TAB 5: SHOPIFY STORE SYNC */}
+          {/* TAB 5: INTEGRATIONS */}
           {activeTab === "shopify" && (
             <div className="space-y-6">
-              <ShopifyConnectCard onSyncComplete={loadAuditData} />
+              <IntegrationsWorkspace onSyncComplete={loadAuditData} />
             </div>
           )}
 
@@ -710,7 +710,7 @@ export default function Home() {
           {/* TAB 7: SYSTEM HEALTH */}
           {activeTab === "settings" && (
             <div className="space-y-6">
-              <PilotReadinessCard />
+              <SettingsWorkspace />
             </div>
           )}
 

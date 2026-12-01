@@ -63,7 +63,7 @@ export default function Sidebar({
   const navItems = [
     {
       id: "dashboard",
-      label: "Catalog Overview",
+      label: "Overview",
       icon: LayoutDashboard,
       badge: null,
       highlightBadge: false,
@@ -126,7 +126,7 @@ export default function Sidebar({
     },
     {
       id: "review",
-      label: "Review & Approve",
+      label: "Review",
       icon: GitCompare,
       badge: pendingReviewCount > 0 ? `${pendingReviewCount} New` : null,
       highlightBadge: pendingReviewCount > 0,
@@ -154,7 +154,7 @@ export default function Sidebar({
     },
     {
       id: "shopify",
-      label: "Shopify Store Sync",
+      label: "Integrations",
       icon: Store,
       badge: "Live Store",
       highlightBadge: false,
@@ -168,7 +168,7 @@ export default function Sidebar({
     },
     {
       id: "settings",
-      label: "Quality Safeguards",
+      label: "Settings",
       icon: ShieldCheck,
       badge: null,
       highlightBadge: false,

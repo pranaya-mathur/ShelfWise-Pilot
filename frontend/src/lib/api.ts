@@ -1545,4 +1545,6 @@ export const api = {
   getImpactAnalytics,
   getOverviewMetrics,
   fetchPublishJobs,
+  fetchWorkspace,
+  fetchUsageSummary,
 };

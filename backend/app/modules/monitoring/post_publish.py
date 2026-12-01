@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from app.modules.audit.models import AuditResult, AuditRun, Issue
 from app.modules.audit.rules.base import RuleStatus
@@ -102,7 +103,13 @@ async def run_post_publish(
     from app.modules.catalog.product_workspace import upsert_variants_from_snapshot
     from app.modules.delivery.shopify.sync import ShopifySyncEngine
 
-    product = (await db.execute(select(Product).where(Product.id == changeset.product_id, Product.org_id == org_id))).scalar_one()
+    product = (
+        await db.execute(
+            select(Product)
+            .options(selectinload(Product.variants))
+            .where(Product.id == changeset.product_id, Product.org_id == org_id)
+        )
+    ).scalar_one()
     rollback_meta = (changeset.policy_meta or {}) if isinstance(changeset.policy_meta, dict) else {}
     kind = "ROLLBACK" if rollback_meta.get("rollback_of_job_id") else "PUBLISH"
     fields = sorted((changeset.applied_patch or {}).keys())
@@ -136,6 +143,8 @@ async def run_post_publish(
             product.brand = snapshot.get("brand")
         product.last_synced_at = _now()
         await upsert_variants_from_snapshot(db, org_id=org_id, product=product, variants_data=snapshot.get("variants") or [])
+        await db.flush()
+        await db.refresh(product, ["variants"])  # the "after" score must see the refreshed variant rows
         status_label = "VERIFIED"
 
     after_report, evals, ctx = await _score(db, org_id, product, snapshot, rule_set)
