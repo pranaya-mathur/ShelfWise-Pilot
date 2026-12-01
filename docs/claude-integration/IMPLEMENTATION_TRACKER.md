@@ -10,4 +10,4 @@ Branch: `feature/shelfwise-claude-integration` (from `main` @ `de84d24`). Do not
 | D | 060–061 | Done | `feat(claude): Batch D — Skills and plugin package` |
 | E | 062 | Done | `feat(claude): Batch E — MCP protocol and Claude test evidence` |
 | F | 063 | Done | `feat(claude): Batch F — release verification evidence` |
-| G | 064 | Pending | Deployment + submission packages |
+| G | 064 | Done | `feat(claude): Batch G — deployment and submission packages` |
