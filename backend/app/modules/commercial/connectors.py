@@ -28,27 +28,36 @@ def detect_capabilities(connector_type: str, config: Dict[str, Any] | None = Non
             "live_validated": False,
             "metrics": ["revenue", "orders", "units"],
             "requires": ["shop_domain", "access_token", "read_orders scope"],
-            "note": "NOT VALIDATED without live credentials; contract-mocked in tests",
+            "implementation": "live_graphql_adapter",
+            "note": "Real Orders adapter implemented; LIVE requires read_orders. Mocks only via allow_contract_mock.",
         }
     if connector_type == "ga4":
-        has_creds = bool(config.get("property_id") and (config.get("service_account_json") or os.getenv("GA4_CREDENTIALS")))
+        has_creds = bool(
+            (config.get("property_id") or os.getenv("GA4_PROPERTY_ID"))
+            and (config.get("service_account_json") or os.getenv("GA4_CREDENTIALS"))
+        )
         return {
             **base,
             "available": has_creds,
             "live_validated": False,
-            "metrics": ["sessions", "users", "conversions", "revenue"],
+            "metrics": ["sessions", "users", "conversions", "revenue", "units"],
             "requires": ["property_id", "service account"],
-            "note": "NOT VALIDATED without GA4 credentials",
+            "implementation": "live_data_api_adapter",
+            "note": "Real GA4 adapter implemented; LIVE requires GA4_PROPERTY_ID + GA4_CREDENTIALS",
         }
     if connector_type == "gsc":
-        has_creds = bool(config.get("site_url") and (config.get("oauth_token") or os.getenv("GSC_OAUTH_TOKEN")))
+        has_creds = bool(
+            (config.get("site_url") or os.getenv("GSC_SITE_URL"))
+            and (config.get("oauth_token") or os.getenv("GSC_OAUTH_TOKEN"))
+        )
         return {
             **base,
             "available": has_creds,
             "live_validated": False,
             "metrics": ["clicks", "impressions", "ctr", "position"],
             "requires": ["site_url", "oauth"],
-            "note": "NOT VALIDATED without GSC credentials",
+            "implementation": "live_search_analytics_adapter",
+            "note": "Real GSC adapter implemented; LIVE requires GSC_SITE_URL + GSC_OAUTH_TOKEN",
         }
     return {**base, "available": False, "note": f"Unknown connector {connector_type}"}
 

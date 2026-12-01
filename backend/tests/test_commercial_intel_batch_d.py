@@ -24,7 +24,8 @@ def test_connector_capabilities_csv_always_live():
     assert csv_caps["live_validated"] is True
     shop = detect_capabilities("shopify_orders", {})
     assert shop["live_validated"] is False
-    assert "NOT VALIDATED" in shop["note"]
+    assert shop.get("implementation") == "live_graphql_adapter"
+    assert "read_orders" in shop["note"] or "LIVE" in shop["note"]
 
 
 @pytest.mark.asyncio

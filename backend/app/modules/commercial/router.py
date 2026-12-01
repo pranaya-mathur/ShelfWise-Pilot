@@ -134,7 +134,9 @@ async def sync_source(
         payload={"source_id": str(source_id)},
         created_by=_actor(auth),
     )
-    result = await service.sync_connector(db, org_id=org_id, source=src, use_mock=True)
+    result = await service.sync_connector(
+        db, org_id=org_id, source=src, use_mock=False, allow_contract_mock=False
+    )
     await db.commit()
     return {"job_id": str(job.id), **result}
 

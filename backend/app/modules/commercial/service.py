@@ -26,6 +26,8 @@ from app.modules.commercial.models import (
 
 METRIC_FIELDS = (
     "revenue",
+    "gross_sales",
+    "net_sales",
     "orders",
     "units",
     "sessions",
@@ -269,26 +271,166 @@ async def sync_connector(
     *,
     org_id: uuid.UUID,
     source: CommercialSource,
-    use_mock: bool = True,
+    use_mock: bool = False,
+    allow_contract_mock: bool = False,
 ) -> Dict[str, Any]:
+    """Sync commercial metrics.
+
+    Live path never injects fixture rows into merchant analytics.
+    ``allow_contract_mock=True`` is for automated contract tests only.
+    """
     caps = detect_capabilities(source.connector_type, source.config)
     source.capabilities = caps
     if source.connector_type in ("csv", "xlsx"):
         return {"status": "awaiting_upload", "capabilities": caps}
-    if not caps.get("available") and not use_mock:
+
+    rows: List[Dict[str, Any]] = []
+    mode = "live"
+    live_validated = False
+    meta: Dict[str, Any] = {}
+
+    try:
+        if source.connector_type == "shopify_orders":
+            rows, mode, live_validated, meta = await _sync_shopify_orders(
+                db, org_id=org_id, source=source, allow_contract_mock=allow_contract_mock or use_mock
+            )
+        elif source.connector_type == "ga4":
+            rows, mode, live_validated, meta = await _sync_ga4(
+                source, allow_contract_mock=allow_contract_mock or use_mock
+            )
+        elif source.connector_type == "gsc":
+            rows, mode, live_validated, meta = await _sync_gsc(
+                source, allow_contract_mock=allow_contract_mock or use_mock
+            )
+        else:
+            return {"status": "unsupported", "capabilities": caps, "live_validated": False}
+    except PermissionError as exc:
         source.status = "NEEDS_CREDENTIALS"
-        return {"status": "needs_credentials", "capabilities": caps, "live_validated": False}
-    # Contract mocks only — live NOT VALIDATED
-    if source.connector_type == "shopify_orders":
-        rows = mock_shopify_orders_rows()
-    elif source.connector_type == "ga4":
-        rows = mock_ga4_rows()
-    elif source.connector_type == "gsc":
-        rows = mock_gsc_rows()
-    else:
-        rows = []
+        source.last_error = str(exc)[:2000]
+        return {
+            "status": "insufficient_permission",
+            "capabilities": caps,
+            "live_validated": False,
+            "blocker": str(exc),
+            "mode": "blocked",
+        }
+    except RuntimeError as exc:
+        msg = str(exc)
+        if msg.startswith("NOT_CONFIGURED") and not (allow_contract_mock or use_mock):
+            source.status = "NEEDS_CREDENTIALS"
+            source.last_error = msg[:2000]
+            return {
+                "status": "needs_credentials",
+                "capabilities": caps,
+                "live_validated": False,
+                "blocker": msg,
+                "mode": "blocked",
+            }
+        if allow_contract_mock or use_mock:
+            rows, mode, live_validated, meta = _contract_mock_rows(source.connector_type)
+        else:
+            source.last_error = msg[:2000]
+            raise
+
+    if mode == "contract_mock" and not (allow_contract_mock or use_mock):
+        return {
+            "status": "refused_mock_injection",
+            "capabilities": caps,
+            "live_validated": False,
+            "blocker": "Refusing to inject mock rows into merchant analytics",
+        }
+
     result = await upsert_metrics_from_rows(db, org_id=org_id, source=source, rows=rows)
-    result["live_validated"] = False
-    result["mode"] = "contract_mock"
+    result["live_validated"] = live_validated
+    result["mode"] = mode
     result["capabilities"] = caps
+    result["meta"] = meta
     return result
+
+
+def _contract_mock_rows(connector_type: str) -> tuple:
+    if connector_type == "shopify_orders":
+        return mock_shopify_orders_rows(), "contract_mock", False, {"note": "contract fixture only"}
+    if connector_type == "ga4":
+        return mock_ga4_rows(), "contract_mock", False, {"note": "contract fixture only"}
+    if connector_type == "gsc":
+        return mock_gsc_rows(), "contract_mock", False, {"note": "contract fixture only"}
+    return [], "contract_mock", False, {}
+
+
+async def _sync_shopify_orders(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    source: CommercialSource,
+    allow_contract_mock: bool,
+) -> tuple:
+    from app.modules.catalog.models import Store
+    from app.modules.commercial.shopify_orders import fetch_live_order_metric_rows
+    from app.modules.delivery.shopify.crypto import decrypt_token
+
+    cfg = dict(source.config or {})
+    shop_domain = cfg.get("shop_domain")
+    token = cfg.get("access_token")
+    if source.store_id:
+        store = (
+            await db.execute(
+                select(Store).where(Store.id == source.store_id, Store.org_id == org_id)
+            )
+        ).scalar_one_or_none()
+        if store:
+            shop_domain = shop_domain or store.external_store_id
+            if store.encrypted_credentials_ref:
+                try:
+                    token = token or decrypt_token(store.encrypted_credentials_ref)
+                except Exception:
+                    token = token
+    if not shop_domain or not token:
+        if allow_contract_mock:
+            return _contract_mock_rows("shopify_orders")
+        raise RuntimeError("NOT_CONFIGURED: shop_domain and access_token (or linked store) required")
+    try:
+        live = await fetch_live_order_metric_rows(
+            shop_domain=shop_domain,
+            access_token=token,
+            created_after=cfg.get("created_after"),
+            created_before=cfg.get("created_before"),
+            max_pages=int(cfg.get("max_pages") or 20),
+        )
+        return live["rows"], live["mode"], True, live.get("meta") or {}
+    except PermissionError:
+        raise
+    except Exception as exc:
+        if allow_contract_mock:
+            rows, mode, live_validated, meta = _contract_mock_rows("shopify_orders")
+            meta = {**meta, "fallback_reason": str(exc)[:300]}
+            return rows, mode, live_validated, meta
+        raise
+
+
+async def _sync_ga4(source: CommercialSource, *, allow_contract_mock: bool) -> tuple:
+    from app.modules.commercial import ga4 as ga4_mod
+
+    try:
+        live = await ga4_mod.fetch_ga4_metric_rows(dict(source.config or {}))
+        return live["rows"], live["mode"], True, live.get("meta") or {}
+    except Exception as exc:
+        if allow_contract_mock:
+            rows, mode, live_validated, meta = _contract_mock_rows("ga4")
+            meta = {**meta, "fallback_reason": str(exc)[:300]}
+            return rows, mode, live_validated, meta
+        raise
+
+
+async def _sync_gsc(source: CommercialSource, *, allow_contract_mock: bool) -> tuple:
+    from app.modules.commercial import gsc as gsc_mod
+
+    try:
+        live = await gsc_mod.fetch_gsc_metric_rows(dict(source.config or {}))
+        return live["rows"], live["mode"], True, live.get("meta") or {}
+    except Exception as exc:
+        if allow_contract_mock:
+            rows, mode, live_validated, meta = _contract_mock_rows("gsc")
+            meta = {**meta, "fallback_reason": str(exc)[:300]}
+            return rows, mode, live_validated, meta
+        raise

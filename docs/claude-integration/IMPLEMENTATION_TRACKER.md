@@ -1,0 +1,13 @@
+# Phase 4 Implementation Tracker
+
+Branch: `feature/shelfwise-claude-integration` (from `main` @ `de84d24`). Do not merge / deploy / submit.
+
+| Batch | SW | Status | Checkpoint |
+|---|---|---|---|
+| A | 051–054 | Done | `feat(claude): Batch A — live inventory + real commercial connectors` |
+| B | 055–056 | Pending | MCP transport + OAuth |
+| C | 057–059 | Pending | MCP tools, jobs, governance |
+| D | 060–061 | Pending | Skills + plugin package |
+| E | 062 | Pending | Protocol / Claude evidence |
+| F | 063 | Pending | PG / regression / Docker verification |
+| G | 064 | Pending | Deployment + submission packages |

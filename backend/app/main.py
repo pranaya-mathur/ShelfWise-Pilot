@@ -41,6 +41,7 @@ from app.modules.competitors.router import router as competitors_router
 from app.modules.visual.router import router as visual_router
 from app.modules.commercial.router import router as commercial_router
 from app.modules.opportunity.router import router as opportunities_router
+from app.modules.integrations.router import router as integrations_router
 
 
 @asynccontextmanager
@@ -108,6 +109,7 @@ app.include_router(competitors_router, prefix=settings.API_V1_STR)
 app.include_router(visual_router, prefix=settings.API_V1_STR)
 app.include_router(commercial_router, prefix=settings.API_V1_STR)
 app.include_router(opportunities_router, prefix=settings.API_V1_STR)
+app.include_router(integrations_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/metrics", tags=["Observability"])

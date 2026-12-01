@@ -99,7 +99,10 @@ class Settings(BaseSettings):
     SHOPIFY_CLIENT_SECRET: Optional[str] = None
     # Webhook HMAC secret (defaults to the app client secret when unset; webhooks are rejected if neither exists)
     SHOPIFY_WEBHOOK_SECRET: Optional[str] = None
+    # Catalog writeback needs write_products. Orders LIVE requires reconnect with read_orders.
     SHOPIFY_SCOPES: str = "read_products,write_products"
+    # Recommended scopes when owner authorizes Orders commercial sync:
+    # SHOPIFY_SCOPES=read_products,write_products,read_orders
     # Mock Shopify GraphQL only when ENVIRONMENT=local and this flag is True.
     SHOPIFY_ALLOW_MOCK: bool = True
     SHOPIFY_OAUTH_REDIRECT_URI: str = "http://127.0.0.1:8000/v1/stores/shopify/callback"

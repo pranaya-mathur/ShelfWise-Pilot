@@ -23,5 +23,11 @@ async def handle_commercial_sync(db: AsyncSession, job: DurableJob) -> JobOutcom
             db, org_id=job.org_id, source=src, rows=rows, idempotency_key=payload.get("idempotency_key")
         )
         return JobOutcome("COMPLETED", result)
-    result = await service.sync_connector(db, org_id=job.org_id, source=src, use_mock=True)
-    return JobOutcome("COMPLETED", result)
+    allow_mock = bool((job.payload or {}).get("allow_contract_mock"))
+    result = await service.sync_connector(
+        db, org_id=job.org_id, source=src, use_mock=False, allow_contract_mock=allow_mock
+    )
+    status = "COMPLETED"
+    if result.get("status") in ("needs_credentials", "insufficient_permission", "refused_mock_injection"):
+        status = "PARTIAL_SUCCESS"
+    return JobOutcome(status, result)
