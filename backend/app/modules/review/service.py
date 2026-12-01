@@ -63,25 +63,75 @@ class ReviewService:
                 detail="Cannot approve BLOCKED suggestion failing safety/policy gates.",
             )
 
-        # 1. Record Append-Only Review Decision
-        review_decision = ReviewDecision(
-            suggestion_id=suggestion.id,
-            actor_id=actor_id or "soft-tenancy-local",
-            decision=payload.decision,
-            approved_fields=payload.approved_fields,
-            custom_edits=payload.custom_edits,
-            rejection_reason=payload.rejection_reason,
-            decision_at=datetime.now(timezone.utc),
-        )
-        db.add(review_decision)
-        await db.flush()
-
         proposals = suggestion.proposed_patch.get("proposals", [])
         proposed_fields = {p.get("field", "").lower() for p in proposals}
         approved_fields_set = {f.lower() for f in payload.approved_fields}
 
         changeset_id: Optional[uuid.UUID] = None
         source_version_hash = ChangeSetInvariantEngine.compute_canonical_hash(version.source_snapshot)
+        applied_patch: Dict[str, Any] = {}
+        revalidation_meta: Optional[Dict[str, Any]] = None
+
+        # SW-003: revalidate final effective patch BEFORE any persistence
+        if payload.decision in ("APPROVE", "EDIT_AND_APPROVE"):
+            applied_patch = ChangeSetInvariantEngine.construct_applied_patch(
+                proposals=proposals,
+                approved_fields=payload.approved_fields,
+                custom_edits=payload.custom_edits,
+            )
+            unauthorized = [
+                k for k in applied_patch.keys() if k.lower() not in approved_fields_set
+            ]
+            if unauthorized:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Unauthorized mutation fields: {unauthorized}",
+                )
+
+            from app.modules.generation.validation import MultiStageValidationEngine
+
+            support_map: Dict[str, List[str]] = {}
+            for prop in proposals:
+                field = str(prop.get("field", "")).lower()
+                support_map[field] = list(prop.get("supported_by") or [])
+
+            revalidation = MultiStageValidationEngine.validate_field_texts(
+                applied_patch,
+                version.source_snapshot or {},
+                supported_by=support_map,
+            )
+            revalidation_meta = {
+                "passed": revalidation["passed_all"],
+                "status": revalidation["status"],
+                "reasons": revalidation.get("reasons", []),
+                "claim_evidence": revalidation.get("claim_evidence", []),
+            }
+            if not revalidation["passed_all"]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "message": "Human-edited or final patch failed mandatory validation gates",
+                        "reasons": revalidation.get("reasons", []),
+                        "gates": revalidation.get("gates", {}),
+                    },
+                )
+
+        # 1. Record Append-Only Review Decision (only after validation succeeds)
+        custom_edits_record = dict(payload.custom_edits or {})
+        if revalidation_meta is not None:
+            custom_edits_record["_revalidation"] = revalidation_meta
+
+        review_decision = ReviewDecision(
+            suggestion_id=suggestion.id,
+            actor_id=actor_id or "soft-tenancy-local",
+            decision=payload.decision,
+            approved_fields=payload.approved_fields,
+            custom_edits=custom_edits_record or None,
+            rejection_reason=payload.rejection_reason,
+            decision_at=datetime.now(timezone.utc),
+        )
+        db.add(review_decision)
+        await db.flush()
 
         # 2. State Machine Transitions
         if payload.decision == "REJECT":
@@ -105,13 +155,6 @@ class ReviewService:
                 suggestion.status = "APPROVED"
             else:
                 suggestion.status = "PARTIALLY_APPROVED"
-
-            # Construct final applied patch
-            applied_patch = ChangeSetInvariantEngine.construct_applied_patch(
-                proposals=proposals,
-                approved_fields=payload.approved_fields,
-                custom_edits=payload.custom_edits,
-            )
 
             # Check if active changeset exists for this product
             cs_stmt = select(ApprovedChangeset).where(

@@ -2,7 +2,7 @@ import json
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-PROMPT_VERSION = "v1.0.0"
+PROMPT_VERSION = "v1.1.0"
 
 SYSTEM_PROMPT = """You are an expert Enterprise Catalog Optimization Engine.
 Your task is to generate clean, highly-converting, marketplace-optimized titles and descriptions for e-commerce products based SOLELY on verified merchant facts.

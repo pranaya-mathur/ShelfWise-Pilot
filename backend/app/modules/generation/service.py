@@ -261,12 +261,15 @@ class GenerationService:
             else:
                 blocked_count += 1
 
-            # Build proposed patch
-            proposals_list = raw_output.get("proposals", [])
+            # Prefer validated parsed output; retain claim evidence (SW-002)
+            parsed = validation_res.get("parsed_output") or {}
+            proposals_list = parsed.get("proposals") or raw_output.get("proposals", [])
             proposed_patch: Dict[str, Any] = {
+                "schema_version": "v1.1",
                 "proposals": proposals_list,
-                "warnings": raw_output.get("warnings", []),
+                "warnings": parsed.get("warnings") or raw_output.get("warnings", []),
                 "reasons": validation_res.get("reasons", []),
+                "claim_evidence": validation_res.get("claim_evidence", []),
             }
 
             suggestion = Suggestion(
@@ -274,7 +277,13 @@ class GenerationService:
                 prompt_version=PROMPT_VERSION,
                 model_id=adapter.model_id,
                 proposed_patch=proposed_patch,
-                validation_result=validation_res["gates"],
+                validation_result={
+                    "gates": validation_res["gates"],
+                    "claim_evidence": validation_res.get("claim_evidence", []),
+                    "reasons": validation_res.get("reasons", []),
+                    "passed_all": validation_res.get("passed_all"),
+                    "status": validation_res.get("status"),
+                },
                 status=validation_res["status"],
             )
             db.add(suggestion)
