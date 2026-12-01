@@ -124,6 +124,7 @@ async def sync_source(
     db: AsyncSession = Depends(get_async_db),
     auth=Depends(require_permission(Permission.CATALOG_WRITE)),
 ):
+    """Enqueue a single authoritative COMMERCIAL_SYNC job (no inline duplicate execution)."""
     src = await service.get_source(db, org_id, source_id)
     if not src:
         raise HTTPException(status_code=404, detail="source_not_found")
@@ -133,12 +134,32 @@ async def sync_source(
         job_type="COMMERCIAL_SYNC",
         payload={"source_id": str(source_id)},
         created_by=_actor(auth),
+        idempotency_key=f"commercial-sync:{source_id}:{src.last_sync_at or 'initial'}",
+        enqueue=True,
     )
-    result = await service.sync_connector(
-        db, org_id=org_id, source=src, use_mock=False, allow_contract_mock=False
-    )
+    return {
+        "job_id": str(job.id),
+        "status": job.status,
+        "source_id": str(source_id),
+        "dispatch_failed": job.error_code == "DISPATCH_FAILED",
+        "authoritative_execution": "worker",
+    }
+
+
+@router.post("/sources/{source_id}/disconnect")
+async def disconnect_source(
+    source_id: uuid.UUID,
+    org_id: uuid.UUID = Depends(get_current_org_id),
+    db: AsyncSession = Depends(get_async_db),
+    _auth=Depends(require_permission(Permission.CATALOG_WRITE)),
+):
+    try:
+        src = await service.disconnect_source(db, org_id=org_id, source_id=source_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
     await db.commit()
-    return {"job_id": str(job.id), **result}
+    await db.refresh(src)
+    return _source_out(src)
 
 
 @router.get("/revenue/overview")
@@ -190,6 +211,8 @@ async def get_diagnostics(
 
 
 def _source_out(s) -> dict:
+    from app.modules.commercial.credentials import sanitize_config
+
     return {
         "id": str(s.id),
         "name": s.name,
@@ -198,4 +221,6 @@ def _source_out(s) -> dict:
         "capabilities": s.capabilities,
         "last_sync_at": s.last_sync_at,
         "store_id": str(s.store_id) if s.store_id else None,
+        "config": sanitize_config(s.config),
+        "last_error": s.last_error,
     }

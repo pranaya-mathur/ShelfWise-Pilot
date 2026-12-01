@@ -21,7 +21,12 @@ def detect_capabilities(connector_type: str, config: Dict[str, Any] | None = Non
             "note": "CSV/XLSX always available",
         }
     if connector_type == "shopify_orders":
-        has_creds = bool(config.get("shop_domain") and (config.get("access_token") or os.getenv("SHOPIFY_TEST_TOKEN")))
+        has_token = bool(
+            config.get("access_token")
+            or config.get("access_token_enc")
+            or os.getenv("SHOPIFY_TEST_TOKEN")
+        )
+        has_creds = bool(config.get("shop_domain") and has_token)
         return {
             **base,
             "available": has_creds,
@@ -34,7 +39,11 @@ def detect_capabilities(connector_type: str, config: Dict[str, Any] | None = Non
     if connector_type == "ga4":
         has_creds = bool(
             (config.get("property_id") or os.getenv("GA4_PROPERTY_ID"))
-            and (config.get("service_account_json") or os.getenv("GA4_CREDENTIALS"))
+            and (
+                config.get("service_account_json")
+                or config.get("service_account_json_enc")
+                or os.getenv("GA4_CREDENTIALS")
+            )
         )
         return {
             **base,
@@ -48,7 +57,11 @@ def detect_capabilities(connector_type: str, config: Dict[str, Any] | None = Non
     if connector_type == "gsc":
         has_creds = bool(
             (config.get("site_url") or os.getenv("GSC_SITE_URL"))
-            and (config.get("oauth_token") or os.getenv("GSC_OAUTH_TOKEN"))
+            and (
+                config.get("oauth_token")
+                or config.get("oauth_token_enc")
+                or os.getenv("GSC_OAUTH_TOKEN")
+            )
         )
         return {
             **base,

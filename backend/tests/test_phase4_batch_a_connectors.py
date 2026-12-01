@@ -99,17 +99,12 @@ async def test_inventory_api_and_refuses_mock_without_flag():
         ).json()
         sync = await client.post(f"/v1/commercial/sources/{src['id']}/sync")
         assert sync.status_code == 200, sync.text
-        # Without creds/mock flag: needs_credentials or insufficient — never live_validated true with fixtures
+        # Sync is worker-authoritative: API only enqueues (no inline fixture injection).
         payload = sync.json()
-        assert payload.get("live_validated") is not True or payload.get("mode") != "contract_mock"
-        assert payload.get("mode") != "contract_mock" or payload.get("status") == "refused_mock_injection"
-        # Expected blocked path
-        assert payload.get("status") in (
-            "needs_credentials",
-            "insufficient_permission",
-            "refused_mock_injection",
-            "awaiting_upload",
-        ) or payload.get("blocker")
+        assert payload.get("job_id")
+        assert payload.get("authoritative_execution") == "worker"
+        assert payload.get("status") in ("QUEUED", "CREATED")
+        assert "metrics_upserted" not in payload
 
 
 @pytest.mark.asyncio

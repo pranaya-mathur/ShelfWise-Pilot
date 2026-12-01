@@ -105,13 +105,22 @@ async def test_csv_ingest_zero_vs_null_and_overview():
 
         sync = await client.post(
             "/v1/commercial/sources",
-            json={"name": "Shopify Mock", "connector_type": "shopify_orders", "config": {"shop_domain": "x.myshopify.com"}},
+            json={
+                "name": "Shopify Mock",
+                "connector_type": "shopify_orders",
+                "config": {"shop_domain": "x.myshopify.com"},
+            },
         )
-        # without token → NEEDS_CREDENTIALS but mock sync still works via contract
+        # without token → NEEDS_CREDENTIALS; sync is worker-authoritative (no inline duplicate)
         shop_src = sync.json()
+        assert shop_src["config"]["has_credentials"] is False
+        assert "access_token" not in shop_src["config"]
         shop_sync = await client.post(f"/v1/commercial/sources/{shop_src['id']}/sync")
         assert shop_sync.status_code == 200
-        assert shop_sync.json().get("live_validated") is False
+        body = shop_sync.json()
+        assert body.get("job_id")
+        assert body.get("authoritative_execution") == "worker"
+        assert body.get("status") in ("QUEUED", "CREATED")
 
         windows = await client.get("/v1/commercial/impact-windows")
         assert windows.status_code == 200

@@ -77,20 +77,83 @@ async def create_source(
     store_id: Optional[uuid.UUID] = None,
     created_by: Optional[str] = None,
 ) -> CommercialSource:
+    from app.modules.catalog.models import Store
+    from app.modules.commercial.credentials import seal_config
+    from app.modules.identity.tenancy import require_optional_store_for_org
+
     if connector_type not in CONNECTOR_TYPES:
         raise ValueError(f"connector_type must be one of {CONNECTOR_TYPES}")
-    caps = detect_capabilities(connector_type, config)
+    await require_optional_store_for_org(db, org_id, store_id)
+    if store_id:
+        store = (
+            await db.execute(select(Store).where(Store.id == store_id, Store.org_id == org_id))
+        ).scalar_one_or_none()
+        if not store:
+            raise ValueError("store_not_authorized")
+    sealed = seal_config(config or {})
+    caps = detect_capabilities(connector_type, sealed)
     src = CommercialSource(
         org_id=org_id,
         store_id=store_id,
         name=name,
         connector_type=connector_type,
-        config=config or {},
+        config=sealed,
         capabilities=caps,
         status="ACTIVE" if caps.get("available") else "NEEDS_CREDENTIALS",
         created_by=created_by,
     )
     db.add(src)
+    await db.flush()
+    return src
+
+
+async def update_source_config(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    source_id: uuid.UUID,
+    config: Dict[str, Any],
+) -> CommercialSource:
+    from app.modules.commercial.credentials import seal_config
+
+    src = await get_source(db, org_id, source_id)
+    if not src:
+        raise LookupError("source_not_found")
+    merged = dict(src.config or {})
+    # Drop previous ciphertext for keys being rotated.
+    for key, value in (config or {}).items():
+        merged.pop(f"{key}_enc", None)
+        merged[key] = value
+    src.config = seal_config(merged)
+    src.capabilities = detect_capabilities(src.connector_type, src.config)
+    if src.capabilities.get("available"):
+        src.status = "ACTIVE"
+        src.last_error = None
+    await db.flush()
+    return src
+
+
+async def disconnect_source(
+    db: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    source_id: uuid.UUID,
+) -> CommercialSource:
+    from app.modules.commercial.credentials import SENSITIVE_KEYS
+
+    src = await get_source(db, org_id, source_id)
+    if not src:
+        raise LookupError("source_not_found")
+    cfg = dict(src.config or {})
+    for key in SENSITIVE_KEYS:
+        cfg.pop(key, None)
+        cfg.pop(f"{key}_enc", None)
+    cfg["credentials_encrypted"] = False
+    cfg["disconnected"] = True
+    src.config = cfg
+    src.status = "DISCONNECTED"
+    src.last_error = None
+    src.capabilities = detect_capabilities(src.connector_type, src.config)
     await db.flush()
     return src
 
@@ -358,6 +421,15 @@ def _contract_mock_rows(connector_type: str) -> tuple:
     return [], "contract_mock", False, {}
 
 
+async def _working_config(source: CommercialSource) -> Dict[str, Any]:
+    from app.modules.commercial.credentials import migrate_plaintext_config, unseal_config
+
+    sealed = migrate_plaintext_config(source.config or {})
+    if sealed is not source.config:
+        source.config = sealed
+    return unseal_config(sealed)
+
+
 async def _sync_shopify_orders(
     db: AsyncSession,
     *,
@@ -366,10 +438,11 @@ async def _sync_shopify_orders(
     allow_contract_mock: bool,
 ) -> tuple:
     from app.modules.catalog.models import Store
+    from app.modules.commercial.credentials import canonicalize_shop_domain
     from app.modules.commercial.shopify_orders import fetch_live_order_metric_rows
     from app.modules.delivery.shopify.crypto import decrypt_token
 
-    cfg = dict(source.config or {})
+    cfg = await _working_config(source)
     shop_domain = cfg.get("shop_domain")
     token = cfg.get("access_token")
     if source.store_id:
@@ -378,13 +451,19 @@ async def _sync_shopify_orders(
                 select(Store).where(Store.id == source.store_id, Store.org_id == org_id)
             )
         ).scalar_one_or_none()
-        if store:
-            shop_domain = shop_domain or store.external_store_id
-            if store.encrypted_credentials_ref:
-                try:
-                    token = token or decrypt_token(store.encrypted_credentials_ref)
-                except Exception:
-                    token = token
+        if not store:
+            raise PermissionError("Linked store is not authorized for this organization")
+        shop_domain = shop_domain or store.external_store_id
+        if store.encrypted_credentials_ref:
+            try:
+                token = token or decrypt_token(store.encrypted_credentials_ref)
+            except Exception:
+                # Do not log ciphertext or token material.
+                token = token
+    try:
+        shop_domain = canonicalize_shop_domain(shop_domain) if shop_domain else None
+    except ValueError as exc:
+        raise RuntimeError(f"NOT_CONFIGURED: {exc}") from exc
     if not shop_domain or not token:
         if allow_contract_mock:
             return _contract_mock_rows("shopify_orders")
@@ -397,27 +476,34 @@ async def _sync_shopify_orders(
             created_before=cfg.get("created_before"),
             max_pages=int(cfg.get("max_pages") or 20),
         )
-        return live["rows"], live["mode"], True, live.get("meta") or {}
+        meta = live.get("meta") or {}
+        if meta.get("truncated") or meta.get("pagination_complete") is False:
+            meta["completeness"] = "partial"
+            meta["limitation"] = "Upstream pagination truncated; period is not complete"
+        return live["rows"], live["mode"], True, meta
     except PermissionError:
         raise
     except Exception as exc:
         if allow_contract_mock:
             rows, mode, live_validated, meta = _contract_mock_rows("shopify_orders")
-            meta = {**meta, "fallback_reason": str(exc)[:300]}
+            meta = {**meta, "fallback_reason": type(exc).__name__}
             return rows, mode, live_validated, meta
-        raise
+        raise RuntimeError(f"shopify_orders_sync_failed:{type(exc).__name__}") from exc
 
 
 async def _sync_ga4(source: CommercialSource, *, allow_contract_mock: bool) -> tuple:
     from app.modules.commercial import ga4 as ga4_mod
 
     try:
-        live = await ga4_mod.fetch_ga4_metric_rows(dict(source.config or {}))
-        return live["rows"], live["mode"], True, live.get("meta") or {}
+        live = await ga4_mod.fetch_ga4_metric_rows(await _working_config(source))
+        meta = live.get("meta") or {}
+        if meta.get("sampled") or meta.get("truncated"):
+            meta["completeness"] = "partial"
+        return live["rows"], live["mode"], True, meta
     except Exception as exc:
         if allow_contract_mock:
             rows, mode, live_validated, meta = _contract_mock_rows("ga4")
-            meta = {**meta, "fallback_reason": str(exc)[:300]}
+            meta = {**meta, "fallback_reason": type(exc).__name__}
             return rows, mode, live_validated, meta
         raise
 
@@ -426,11 +512,14 @@ async def _sync_gsc(source: CommercialSource, *, allow_contract_mock: bool) -> t
     from app.modules.commercial import gsc as gsc_mod
 
     try:
-        live = await gsc_mod.fetch_gsc_metric_rows(dict(source.config or {}))
-        return live["rows"], live["mode"], True, live.get("meta") or {}
+        live = await gsc_mod.fetch_gsc_metric_rows(await _working_config(source))
+        meta = live.get("meta") or {}
+        if meta.get("truncated") or meta.get("row_limit_reached"):
+            meta["completeness"] = "partial"
+        return live["rows"], live["mode"], True, meta
     except Exception as exc:
         if allow_contract_mock:
             rows, mode, live_validated, meta = _contract_mock_rows("gsc")
-            meta = {**meta, "fallback_reason": str(exc)[:300]}
+            meta = {**meta, "fallback_reason": type(exc).__name__}
             return rows, mode, live_validated, meta
         raise
