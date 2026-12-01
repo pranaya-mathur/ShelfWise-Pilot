@@ -92,19 +92,35 @@ async def process_sqs_job(message: Dict[str, Any], session_factory) -> bool:
 
         except Exception as e:
             logger.error(f"Error processing import '{import_uuid}': {e}", exc_info=True)
-            retry_count += 1
+            retry_count = int(envelope.get("retry_count", 0) or 0) + 1
             envelope["retry_count"] = retry_count
+            # Persist attempt on the import row so retries survive process restarts (SW-012)
+            err_ledger = list(catalog_import.error_summary or [])
+            err_ledger.append(
+                {
+                    "error_code": "TRANSIENT_WORKER_ERROR",
+                    "error_message": str(e),
+                    "retry_count": retry_count,
+                }
+            )
+            catalog_import.error_summary = err_ledger[-50:]
+            await db.commit()
 
             if retry_count >= 3:
-                logger.error(f"Job '{import_uuid}' exceeded maxReceiveCount (3). Moving to DLQ.")
+                logger.error(f"Job '{import_uuid}' exceeded max retries (3). Moving to DLQ.")
                 queue_service.send_to_dlq(envelope, str(e))
                 queue_service.delete_message(receipt_handle)
 
                 catalog_import.status = "FAILED"
-                catalog_import.error_summary = [{"error_code": "FATAL_WORKER_ERROR", "error_message": str(e)}]
+                catalog_import.error_summary = err_ledger[-50:] + [
+                    {"error_code": "FATAL_WORKER_ERROR", "error_message": str(e)}
+                ]
                 await db.commit()
             else:
-                logger.info(f"Retrying job '{import_uuid}' (attempt {retry_count}/3)...")
+                # Re-enqueue with durable retry_count, then delete the original receipt
+                logger.info(f"Re-enqueueing job '{import_uuid}' (attempt {retry_count}/3)...")
+                queue_service.enqueue_import_job(envelope)
+                queue_service.delete_message(receipt_handle)
             return False
 
 

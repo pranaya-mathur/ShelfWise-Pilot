@@ -465,8 +465,23 @@ async def create_url_import_job(
     from app.modules.catalog.models import URLImportItem
     from app.modules.catalog.url_ingestion.ssrf import SSRFValidator, SSRFSecurityError
 
-    # 1. Idempotency Check: Return existing job if duplicate key supplied
+    # 1. Idempotency Check: Return existing job if duplicate key + matching payload (SW-012)
     if idempotency_key:
+        import hashlib as _hashlib
+
+        request_fingerprint = _hashlib.sha256(
+            json.dumps(
+                {
+                    "urls": [u.strip() for u in urls],
+                    "run_audit": run_audit_after_import,
+                    "source_label": source_label,
+                    "store_id": str(store_id) if store_id else None,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        ).hexdigest()
+
         stmt = (
             select(CatalogImport)
             .options(selectinload(CatalogImport.url_items))
@@ -476,7 +491,12 @@ async def create_url_import_job(
         )
         res = await db.execute(stmt)
         for existing in res.scalars().all():
-            if existing.field_mapping and existing.field_mapping.get("idempotency_key") == idempotency_key:
+            fm = existing.field_mapping or {}
+            if fm.get("idempotency_key") == idempotency_key:
+                if fm.get("idempotency_payload_hash") and fm.get("idempotency_payload_hash") != request_fingerprint:
+                    raise ValueError(
+                        "Idempotency-Key reuse with a conflicting request payload is not allowed."
+                    )
                 return existing, existing.url_items
 
     import_id = uuid.uuid4()
@@ -488,6 +508,7 @@ async def create_url_import_job(
     }
     if idempotency_key:
         field_mapping["idempotency_key"] = idempotency_key
+        field_mapping["idempotency_payload_hash"] = request_fingerprint
 
     catalog_import = CatalogImport(
         id=import_id,
@@ -810,16 +831,57 @@ async def ingest_and_normalize_url_item(
     return prod, version
 
 
+URL_IMPORT_LEASE_SECONDS = 300
+_TERMINAL_ITEM_STATUSES = frozenset({"FAILED", "NORMALIZED", "AUDITED"})
+_SUCCESS_ITEM_STATUSES = frozenset({"NORMALIZED", "AUDITED"})
+
+
 async def process_url_import_batch(
     db: AsyncSession,
     org_id: uuid.UUID,
     import_id: uuid.UUID,
+    claim_owner: Optional[str] = None,
 ) -> CatalogImport:
     """
-    Processes all items in a URL import batch job.
-    Updates the master CatalogImport status to COMPLETED, PARTIAL_SUCCESS, or FAILED.
+    Processes URL import items with atomic job claiming (SW-004).
+
+    Concurrent callers: only one worker obtains the lease. Others return the
+    current job state without reprocessing. Completed items are skipped on resume.
     """
-    from app.modules.catalog.models import URLImportItem
+    from datetime import timedelta
+    from sqlalchemy import or_, and_, update
+    from urllib.parse import urlsplit
+
+    owner = claim_owner or f"worker-{uuid.uuid4().hex[:12]}"
+    now = datetime.now(timezone.utc)
+    lease_until = now + timedelta(seconds=URL_IMPORT_LEASE_SECONDS)
+
+    # Atomic claim: QUEUED, or PROCESSING with expired / missing lease
+    claim_stmt = (
+        update(CatalogImport)
+        .where(
+            CatalogImport.id == import_id,
+            CatalogImport.org_id == org_id,
+            or_(
+                CatalogImport.status == "QUEUED",
+                and_(
+                    CatalogImport.status == "PROCESSING",
+                    or_(
+                        CatalogImport.lease_expires_at.is_(None),
+                        CatalogImport.lease_expires_at < now,
+                    ),
+                ),
+            ),
+        )
+        .values(
+            status="PROCESSING",
+            claimed_at=now,
+            claim_owner=owner,
+            lease_expires_at=lease_until,
+        )
+    )
+    claim_res = await db.execute(claim_stmt)
+    await db.commit()
 
     stmt = (
         select(CatalogImport)
@@ -831,25 +893,42 @@ async def process_url_import_batch(
     if not catalog_import:
         raise ValueError(f"CatalogImport '{import_id}' not found.")
 
-    catalog_import.status = "PROCESSING"
-    await db.commit()
+    # Another worker holds a valid lease — do not double-process
+    if claim_res.rowcount == 0:
+        if catalog_import.status in ("COMPLETED", "PARTIAL_SUCCESS", "FAILED"):
+            return catalog_import
+        if (
+            catalog_import.status == "PROCESSING"
+            and catalog_import.claim_owner
+            and catalog_import.claim_owner != owner
+            and catalog_import.lease_expires_at
+            and catalog_import.lease_expires_at > now
+        ):
+            logger.info(
+                "URL import %s already claimed by %s; skipping duplicate execution",
+                import_id,
+                catalog_import.claim_owner,
+            )
+            return catalog_import
 
     run_audit = catalog_import.field_mapping.get("run_audit", True) if catalog_import.field_mapping else True
     items = catalog_import.url_items or []
 
     succeeded = 0
     failed = 0
-
-    from urllib.parse import urlsplit
     last_domain_fetch_time: Dict[str, float] = {}
 
     for item in items:
-        # If item was already failed during pre-flight SSRF check
+        # Refresh item from DB to avoid stale in-memory status under concurrent paths
+        await db.refresh(item)
+
+        if item.item_status in _SUCCESS_ITEM_STATUSES:
+            succeeded += 1
+            continue
         if item.item_status == "FAILED":
             failed += 1
             continue
 
-        # Polite rate-limiting: 50ms spacing between sequential calls to same host
         host = urlsplit(item.normalized_url).hostname or "default"
         now_ts = asyncio.get_event_loop().time()
         last_ts = last_domain_fetch_time.get(host, 0.0)
@@ -857,6 +936,12 @@ async def process_url_import_batch(
         if time_since < 0.05:
             await asyncio.sleep(0.05 - time_since)
         last_domain_fetch_time[host] = asyncio.get_event_loop().time()
+
+        # Extend lease while working
+        catalog_import.lease_expires_at = datetime.now(timezone.utc) + timedelta(
+            seconds=URL_IMPORT_LEASE_SECONDS
+        )
+        await db.commit()
 
         prod, ver = await ingest_and_normalize_url_item(
             db=db,
@@ -872,6 +957,8 @@ async def process_url_import_batch(
 
     catalog_import.processed_rows = succeeded
     catalog_import.failed_rows = failed
+    catalog_import.claim_owner = None
+    catalog_import.lease_expires_at = None
 
     if failed == 0 and succeeded > 0:
         catalog_import.status = "COMPLETED"

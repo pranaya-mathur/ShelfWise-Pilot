@@ -54,13 +54,26 @@ class SSRFAndSafetyMiddleware:
             )
             request.meta["ssrf_error_code"] = e.code
             request.meta["ssrf_error_message"] = e.message
-            # Abort request immediately without touching the network
+            # SW-011: Persist error on spider before IgnoreRequest — errback may not run
+            # for downloader-middleware aborts, which previously became UNRESOLVED_FETCH_ERROR.
+            original_url = request.meta.get("original_url", target_url)
+            if hasattr(spider, "errors") and isinstance(getattr(spider, "errors"), dict):
+                spider.errors[original_url] = {
+                    "error_code": e.code,
+                    "error_message": e.message,
+                }
             raise IgnoreRequest(f"[SSRF_BLOCKED] {e.code}: {e.message}")
 
         except Exception as e:
             logger.error(f"Unexpected error in SSRF middleware for {target_url}: {e}")
             request.meta["ssrf_error_code"] = "VALIDATION_FAILED"
             request.meta["ssrf_error_message"] = str(e)
+            original_url = request.meta.get("original_url", target_url)
+            if hasattr(spider, "errors") and isinstance(getattr(spider, "errors"), dict):
+                spider.errors[original_url] = {
+                    "error_code": "VALIDATION_FAILED",
+                    "error_message": str(e),
+                }
             raise IgnoreRequest(f"[VALIDATION_FAILED] {e}")
 
     def process_response(self, request: Request, response: Response, spider: Spider) -> Response:
@@ -75,6 +88,12 @@ class SSRFAndSafetyMiddleware:
                 f"[PAYLOAD_TOO_LARGE] Response from {response.url} exceeded 5MB limit ({body_len} bytes)"
             )
             request.meta["fetch_error_code"] = "PAYLOAD_TOO_LARGE"
+            original_url = request.meta.get("original_url", request.url)
+            if hasattr(spider, "errors") and isinstance(getattr(spider, "errors"), dict):
+                spider.errors[original_url] = {
+                    "error_code": "PAYLOAD_TOO_LARGE",
+                    "error_message": f"Response size {body_len} bytes exceeds 5MB maximum",
+                }
             raise IgnoreRequest(f"Response size {body_len} bytes exceeds 5MB maximum")
 
         # 2. Content-Type check
@@ -84,6 +103,12 @@ class SSRFAndSafetyMiddleware:
                 f"[UNSUPPORTED_CONTENT_TYPE] Response from {response.url} has non-HTML content type: {content_type_raw}"
             )
             request.meta["fetch_error_code"] = "UNSUPPORTED_CONTENT_TYPE"
+            original_url = request.meta.get("original_url", request.url)
+            if hasattr(spider, "errors") and isinstance(getattr(spider, "errors"), dict):
+                spider.errors[original_url] = {
+                    "error_code": "UNSUPPORTED_CONTENT_TYPE",
+                    "error_message": f"Unsupported content type: {content_type_raw}",
+                }
             raise IgnoreRequest(f"Unsupported content type: {content_type_raw}")
 
         return response

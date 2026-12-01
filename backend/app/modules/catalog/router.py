@@ -249,15 +249,18 @@ async def create_url_import(
             detail="Batch limit exceeded. A maximum of 20 URLs may be submitted per import job.",
         )
 
-    catalog_import, url_items = await create_url_import_job(
-        db=db,
-        org_id=org_id,
-        urls=request.urls,
-        run_audit_after_import=request.run_audit_after_import,
-        source_label=request.source_label,
-        store_id=request.store_id,
-        idempotency_key=idempotency_key,
-    )
+    try:
+        catalog_import, url_items = await create_url_import_job(
+            db=db,
+            org_id=org_id,
+            urls=request.urls,
+            run_audit_after_import=request.run_audit_after_import,
+            source_label=request.source_label,
+            store_id=request.store_id,
+            idempotency_key=idempotency_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
     # Enqueue native FastAPI background extraction worker only for fresh jobs
     if catalog_import.status == "QUEUED":

@@ -24,7 +24,6 @@ import {
 import {
   createUrlImport,
   fetchUrlImportStatus,
-  processUrlImportNow,
   uploadCatalogFile,
   seedBlueprintCatalog,
   URLImportJobStatus,
@@ -164,8 +163,10 @@ export default function ImportModal({
             onImportComplete();
           }
         }
-      } catch (err) {
-        // continue polling or handle error
+      } catch (err: any) {
+        clearInterval(interval);
+        setIsSubmitting(false);
+        setBulkError(err?.message || "Lost connection while tracking import progress");
       }
     }, 1500);
 
@@ -188,22 +189,8 @@ export default function ImportModal({
         runAuditAfterImport,
         "single-product-url"
       );
+      // SW-004: Backend BackgroundTasks is the sole execution path; poll for status.
       setActiveJobId(job.url_import_id);
-
-      // Trigger immediate synchronous processing for rapid UI responsiveness
-      processUrlImportNow(job.url_import_id)
-        .then((s) => {
-          setJobStatus(s);
-          if (
-            s.status === "COMPLETED" ||
-            s.status === "PARTIAL_SUCCESS" ||
-            s.status === "FAILED"
-          ) {
-            setIsSubmitting(false);
-            if (onImportComplete) onImportComplete();
-          }
-        })
-        .catch(() => {});
     } catch (err: any) {
       setSingleUrlError(err.message || "Failed to start URL extraction job");
       setIsSubmitting(false);
@@ -223,22 +210,8 @@ export default function ImportModal({
         runAuditAfterImport,
         "bulk-url-batch"
       );
+      // SW-004: Poll-only; do not dual-trigger /process alongside BackgroundTasks.
       setActiveJobId(job.url_import_id);
-
-      // Trigger immediate synchronous batch processing
-      processUrlImportNow(job.url_import_id)
-        .then((s) => {
-          setJobStatus(s);
-          if (
-            s.status === "COMPLETED" ||
-            s.status === "PARTIAL_SUCCESS" ||
-            s.status === "FAILED"
-          ) {
-            setIsSubmitting(false);
-            if (onImportComplete) onImportComplete();
-          }
-        })
-        .catch(() => {});
     } catch (err: any) {
       setBulkError(err.message || "Failed to start bulk URL batch job");
       setIsSubmitting(false);

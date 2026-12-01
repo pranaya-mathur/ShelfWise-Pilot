@@ -305,6 +305,26 @@ class ShelfWiseProductSpider(scrapy.Spider):
             }
             return
 
+        # Fallback: parse IgnoreRequest message if meta was not preserved
+        err_msg = str(failure.getErrorMessage() or failure.value or "")
+        if "[SSRF_BLOCKED]" in err_msg:
+            code = "SSRF_BLOCKED"
+            # Message format: [SSRF_BLOCKED] {code}: {message}
+            try:
+                after = err_msg.split("[SSRF_BLOCKED]", 1)[1].strip()
+                if ":" in after:
+                    maybe_code, maybe_msg = after.split(":", 1)
+                    if maybe_code.strip():
+                        code = maybe_code.strip()
+                    err_msg = maybe_msg.strip() or err_msg
+            except Exception:
+                pass
+            self.errors[original_url] = {
+                "error_code": code,
+                "error_message": err_msg,
+            }
+            return
+
         if failure.request.meta.get("fetch_error_code"):
             self.errors[original_url] = {
                 "error_code": failure.request.meta["fetch_error_code"],

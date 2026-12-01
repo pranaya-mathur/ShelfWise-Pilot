@@ -6,9 +6,17 @@ echo "Initializing LocalStack S3 bucket + SQS queues for ShelfWise..."
 
 awslocal s3 mb "s3://${S3_BUCKET_NAME:-catalog-intelligence-storage}" 2>/dev/null || true
 
-awslocal sqs create-queue --queue-name catalog-import-queue >/dev/null
-awslocal sqs create-queue --queue-name catalog-dead-letter-queue >/dev/null
+# Dead-letter queue first so the import queue can attach a redrive policy (SW-012)
+DLQ_URL=$(awslocal sqs create-queue --queue-name catalog-dead-letter-queue --query 'QueueUrl' --output text)
+DLQ_ARN=$(awslocal sqs get-queue-attributes --queue-url "$DLQ_URL" --attribute-names QueueArn --query 'Attributes.QueueArn' --output text)
 
-echo "LocalStack init complete."
+IMPORT_URL=$(awslocal sqs create-queue --queue-name catalog-import-queue --query 'QueueUrl' --output text)
+
+awslocal sqs set-queue-attributes --queue-url "$IMPORT_URL" --attributes "{
+  \"VisibilityTimeout\": \"300\",
+  \"RedrivePolicy\": \"{\\\"deadLetterTargetArn\\\":\\\"${DLQ_ARN}\\\",\\\"maxReceiveCount\\\":\\\"3\\\"}\"
+}"
+
+echo "LocalStack init complete (import queue redrive → DLQ maxReceiveCount=3)."
 awslocal s3 ls
 awslocal sqs list-queues

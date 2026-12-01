@@ -112,15 +112,28 @@ class ScrapyCrawlerBridge:
         if not urls:
             return {}, {}
 
+        # SW-011: Pre-validate SSRF before spawning Scrapy so blocked destinations
+        # never become UNRESOLVED_FETCH_ERROR across the process boundary.
+        from app.modules.catalog.url_ingestion.ssrf import SSRFValidator, SSRFSecurityError
+
+        pre_errors: Dict[str, Dict[str, Any]] = {}
+        safe_urls: List[str] = []
+        for url in urls:
+            try:
+                SSRFValidator.validate_url(url)
+                safe_urls.append(url)
+            except SSRFSecurityError as exc:
+                pre_errors[url] = {"error_code": exc.code, "error_message": exc.message}
+
         timeout = timeout_seconds or cls.DEFAULT_TIMEOUT_SECONDS
-        loop = asyncio.get_running_loop()
+        raw_results: Dict[str, Any] = {}
+        raw_errors: Dict[str, Dict[str, Any]] = dict(pre_errors)
 
-        # Execute the process lifecycle in a thread so FastAPI's asyncio loop remains non-blocking
-        payload = await asyncio.to_thread(cls._run_subprocess_crawl, urls, timeout)
-
-        success = payload.get("success", False)
-        raw_results = payload.get("results", {})
-        raw_errors = payload.get("errors", {})
+        if safe_urls:
+            payload = await asyncio.to_thread(cls._run_subprocess_crawl, safe_urls, timeout)
+            raw_results = payload.get("results", {}) or {}
+            for url, err in (payload.get("errors") or {}).items():
+                raw_errors[url] = err
 
         # Reconstruct ExtractedProductData dataclass instances
         parsed_results: Dict[str, ExtractedProductData] = {}
