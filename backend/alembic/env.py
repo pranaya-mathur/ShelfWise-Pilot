@@ -17,6 +17,7 @@ import app.core.idempotency  # noqa: F401  (idempotency_records, AUD-007)
 import app.modules.jobs.models  # noqa: F401  (durable_jobs, SW-030)
 import app.modules.acquisition.models  # noqa: F401  (discovery/sync, SW-016/017/020)
 import app.modules.knowledge.models  # noqa: F401  (evidence + brand policy, SW-025/026)
+import app.modules.monitoring.models  # noqa: F401  (monitoring + post-publish, SW-027/028)
 
 # Alembic Config object
 config = context.config

@@ -1341,6 +1341,161 @@ export async function listAiFields(): Promise<{ fields: AiFieldCapability[]; wri
   return request("/ai/fields");
 }
 
+// ---------------------------------------------------------------------------
+// Monitoring, post-publish, rollback, impact analytics (Batch E)
+// ---------------------------------------------------------------------------
+
+export interface MonitoringEventOut {
+  id: string;
+  event_type: string;
+  severity: "INFO" | "WARNING" | "CRITICAL";
+  status: "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
+  title: string;
+  detail?: string | null;
+  product_id?: string | null;
+  store_id?: string | null;
+  occurrence_count: number;
+  payload: Record<string, unknown>;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved_by?: string | null;
+  resolution_note?: string | null;
+}
+
+export interface MonitoringSummary {
+  by_status: Record<string, number>;
+  unresolved_by_severity: Record<string, number>;
+  unread_notifications: number;
+}
+
+export interface NotificationOut {
+  id: string;
+  event_id: string;
+  severity: string;
+  title: string;
+  body?: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+export interface PostPublishCheckOut {
+  id: string;
+  publish_job_id: string;
+  publish_event_id?: string | null;
+  changeset_id: string;
+  product_id: string;
+  status: string;
+  kind: "PUBLISH" | "ROLLBACK";
+  previous_version_id?: string | null;
+  new_version_id?: string | null;
+  rule_set_version?: string | null;
+  score_before?: number | null;
+  score_after?: number | null;
+  score_delta?: number | null;
+  issues_before?: number | null;
+  issues_after?: number | null;
+  fields: string[];
+  rollback_changeset_id?: string | null;
+  rolled_back_at?: string | null;
+  created_at: string;
+}
+
+export interface RollbackResultOut {
+  rollback_changeset_id: string;
+  source_job_id: string;
+  fields: string[];
+  status: string;
+  executed: boolean;
+  publish_job?: PublishJobResponse | null;
+}
+
+export interface ImpactAnalytics {
+  window_days: number;
+  totals: {
+    publishes_verified: number;
+    rollbacks: number;
+    publishes_rolled_back: number;
+    products_changed: number;
+    fields_published: Record<string, number>;
+    changesets_by_status: Record<string, number>;
+  };
+  review: { suggestions_total: number; by_status: Record<string, number> };
+  quality: {
+    checks_with_scores: number;
+    avg_score_before: number | null;
+    avg_score_after: number | null;
+    avg_score_delta: number | null;
+    improved: number;
+    regressed: number;
+    unchanged: number;
+    net_issues_resolved: number;
+  };
+  timeline: { date: string; publishes: number; avg_score_delta: number | null }[];
+  products: { product_id: string; sku?: string | null; title?: string | null; publishes: number; net_score_delta: number }[];
+  revenue: null;
+  traffic: null;
+  conversion: null;
+  data_limits: string;
+}
+
+export interface OverviewMetrics {
+  catalog: { products: number; audited_products: number; avg_quality_score: number | null };
+  last_audit: { id: string; rule_set_version: string; created_at: string; overall_score?: number | null } | null;
+  ai_review: { suggestions_by_status: Record<string, number>; pending_review: number; blocked: number };
+  publishing: { changesets_by_status: Record<string, number>; pending_publish: number; published: number; needs_attention: number };
+  monitoring: { unresolved_by_severity: Record<string, number>; unresolved_total: number };
+  knowledge: { open_evidence_conflicts: number };
+  sync: { status: string; created_at: string } | null;
+}
+
+export async function listMonitoringEvents(params: { status?: string; severity?: string } = {}): Promise<{ items: MonitoringEventOut[]; total: number }> {
+  const sp = new URLSearchParams();
+  if (params.status) sp.set("status", params.status);
+  if (params.severity) sp.set("severity", params.severity);
+  const qs = sp.toString();
+  return request(`/monitoring/events${qs ? `?${qs}` : ""}`);
+}
+
+export async function getMonitoringSummary(): Promise<MonitoringSummary> {
+  return request("/monitoring/summary");
+}
+
+export async function scanMonitoring(): Promise<{ conditions_detected: number; new_events: number; auto_resolved: number }> {
+  return request("/monitoring/scan", { method: "POST" });
+}
+
+export async function acknowledgeMonitoringEvent(id: string): Promise<MonitoringEventOut> {
+  return request(`/monitoring/events/${id}/acknowledge`, { method: "POST" });
+}
+
+export async function resolveMonitoringEvent(id: string, note: string): Promise<MonitoringEventOut> {
+  return request(`/monitoring/events/${id}/resolve`, { method: "POST", body: JSON.stringify({ note }) });
+}
+
+export async function listNotifications(unreadOnly = false): Promise<NotificationOut[]> {
+  return request(`/monitoring/notifications${unreadOnly ? "?unread_only=true" : ""}`);
+}
+
+export async function listPostPublishChecks(): Promise<PostPublishCheckOut[]> {
+  return request("/post-publish");
+}
+
+export async function rollbackPublish(jobId: string, reason: string, execute: boolean): Promise<RollbackResultOut> {
+  return request(`/post-publish/${jobId}/rollback`, {
+    method: "POST",
+    headers: { "Idempotency-Key": `rollback-${jobId}-${execute ? "run" : "plan"}-${Date.now()}` },
+    body: JSON.stringify({ reason, execute }),
+  });
+}
+
+export async function getImpactAnalytics(days = 30): Promise<ImpactAnalytics> {
+  return request(`/analytics/impact?days=${days}`);
+}
+
+export async function getOverviewMetrics(): Promise<OverviewMetrics> {
+  return request("/analytics/overview");
+}
+
 /** Convenience namespace used by newer commercial MVP components. */
 export const api = {
   getProductsWorkspace,
@@ -1379,4 +1534,15 @@ export const api = {
   listAiFields,
   generateSuggestions,
   fetchSuggestions,
+  listMonitoringEvents,
+  getMonitoringSummary,
+  scanMonitoring,
+  acknowledgeMonitoringEvent,
+  resolveMonitoringEvent,
+  listNotifications,
+  listPostPublishChecks,
+  rollbackPublish,
+  getImpactAnalytics,
+  getOverviewMetrics,
+  fetchPublishJobs,
 };

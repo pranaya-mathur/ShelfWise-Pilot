@@ -16,6 +16,10 @@ import ProductCatalog from "@/components/ProductCatalog";
 import JobCenter from "@/components/JobCenter";
 import DataSourcesWorkspace from "@/components/DataSourcesWorkspace";
 import CatalogAuditWorkspace from "@/components/CatalogAuditWorkspace";
+import PublishingCenter from "@/components/PublishingCenter";
+import MonitoringCenter from "@/components/MonitoringCenter";
+import ImpactAnalytics from "@/components/ImpactAnalytics";
+import OverviewMetrics from "@/components/OverviewMetrics";
 import AiOptimization from "@/components/AiOptimization";
 import ProductKnowledge from "@/components/ProductKnowledge";
 import BrandPolicies from "@/components/BrandPolicies";
@@ -231,6 +235,21 @@ export default function Home() {
           title: "Brand Policies",
           desc: "Versioned brand rules applied to every AI proposal, always beneath system safety rules.",
         };
+      case "publishing":
+        return {
+          title: "Publishing",
+          desc: "Publish history, post-publish re-audit results, and governed rollback.",
+        };
+      case "monitoring":
+        return {
+          title: "Monitoring",
+          desc: "Failed, stale or uncertain publishes, sync failures and evidence conflicts, with acknowledge/resolve workflow.",
+        };
+      case "impact":
+        return {
+          title: "Impact Analytics",
+          desc: "Measured quality change from verified publishes only. No revenue or traffic estimates.",
+        };
       case "review":
         return {
           title: "Review & Approve Improvements",
@@ -415,9 +434,13 @@ export default function Home() {
           {activeTab === "optimize" && <AiOptimization />}
           {activeTab === "knowledge" && <ProductKnowledge />}
           {activeTab === "policies" && <BrandPolicies />}
+          {activeTab === "publishing" && <PublishingCenter />}
+          {activeTab === "monitoring" && <MonitoringCenter />}
+          {activeTab === "impact" && <ImpactAnalytics />}
 
           {activeTab === "dashboard" && (
             <div className="space-y-6">
+              <OverviewMetrics />
               {/* Pipeline Workflow Banner */}
               <PipelineStatus
                 hasData={hasData}

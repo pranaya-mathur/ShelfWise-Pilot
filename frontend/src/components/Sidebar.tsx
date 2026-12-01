@@ -17,6 +17,9 @@ import {
   BookOpen,
   Scale,
   Wand2,
+  Activity,
+  Rocket,
+  TrendingUp,
 } from "lucide-react";
 
 interface SidebarProps {
@@ -127,6 +130,27 @@ export default function Sidebar({
       icon: GitCompare,
       badge: pendingReviewCount > 0 ? `${pendingReviewCount} New` : null,
       highlightBadge: pendingReviewCount > 0,
+    },
+    {
+      id: "publishing",
+      label: "Publishing",
+      icon: Rocket,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "monitoring",
+      label: "Monitoring",
+      icon: Activity,
+      badge: null,
+      highlightBadge: false,
+    },
+    {
+      id: "impact",
+      label: "Impact Analytics",
+      icon: TrendingUp,
+      badge: null,
+      highlightBadge: false,
     },
     {
       id: "shopify",

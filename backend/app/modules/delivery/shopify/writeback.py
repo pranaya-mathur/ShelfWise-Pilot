@@ -280,7 +280,7 @@ class ShopifyWritebackEngine:
         await db.refresh(changeset)
 
         try:
-            return await cls._run_publish(
+            resp = await cls._run_publish(
                 db=db,
                 org_id=org_id,
                 job=job,
@@ -290,6 +290,9 @@ class ShopifyWritebackEngine:
                 prior_status=prior_status,
                 actor_id=actor_id,
             )
+            if resp.status != "SUCCEEDED":
+                await cls._record_outcome_event(db, org_id=org_id, changeset=changeset, job=job, product=product)
+            return resp
         except Exception as exc:  # unexpected: never leave a PUBLISHING lock behind
             await db.rollback()
             await db.refresh(job)
@@ -305,6 +308,20 @@ class ShopifyWritebackEngine:
             changeset.updated_at = datetime.now(timezone.utc)
             await db.commit()
             raise
+
+    @staticmethod
+    async def _record_outcome_event(db: AsyncSession, *, org_id, changeset, job, product) -> None:
+        """SW-027: surface failed / stale / uncertain publishes as monitoring events (best effort)."""
+        try:
+            from app.modules.monitoring.service import emit_publish_outcome
+
+            await emit_publish_outcome(
+                db, org_id=org_id, changeset_id=changeset.id, job_id=job.id, job_status=job.status,
+                error_message=job.error_message, product_id=product.id, store_id=job.store_id,
+                changeset_status=changeset.status,
+            )
+        except Exception:  # noqa: BLE001 - monitoring must never alter the publish result
+            await db.rollback()
 
     @classmethod
     async def _run_publish(
@@ -497,6 +514,7 @@ class ShopifyWritebackEngine:
         changeset.updated_at = now
 
         publish_event = PublishEvent(
+            id=uuid.uuid4(),
             org_id=org_id,
             actor=actor_id or "reviewer-system",
             resource_type="SHOPIFY_PUBLISH",
@@ -516,7 +534,22 @@ class ShopifyWritebackEngine:
         db.add(publish_event)
 
         await db.commit()
-        return cls._serialize_job(job, changeset=changeset)
+        response = cls._serialize_job(job, changeset=changeset)
+
+        # SW-028: re-fetch -> new ProductVersion -> re-audit, linked to this PublishEvent. Never changes
+        # the already-committed publish outcome (failures are recorded as a monitoring event).
+        from app.modules.monitoring.post_publish import run_post_publish_safe
+
+        await run_post_publish_safe(
+            db,
+            org_id=org_id,
+            job_id=job.id,
+            changeset=changeset,
+            live_product=refetched,
+            publish_event_id=publish_event.id,
+            store_id=store.id,
+        )
+        return response
 
     @classmethod
     async def get_publish_job(

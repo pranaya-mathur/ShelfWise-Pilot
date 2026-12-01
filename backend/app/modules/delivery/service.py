@@ -175,7 +175,7 @@ class DeliveryService:
                     and_(AuditRun.id == request.audit_run_id, AuditRun.org_id == org_id)
                 )
             else:
-                ar_stmt = select(AuditRun).where(AuditRun.org_id == org_id).order_by(desc(AuditRun.created_at))
+                ar_stmt = select(AuditRun).where(AuditRun.org_id == org_id, AuditRun.status == "COMPLETED").order_by(desc(AuditRun.created_at))
 
             ar_res = await db.execute(ar_stmt)
             audit_run = ar_res.scalars().first()
