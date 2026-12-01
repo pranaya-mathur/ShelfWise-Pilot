@@ -186,30 +186,83 @@ class ShopifyWritebackEngine:
             return cls._serialize_job(job, changeset=changeset)
 
         # =====================================================================
-        # 6. State: VERIFYING (Post-Write Live Verification)
+        # 6. State: VERIFYING (independent re-fetch of every approved field)
         # =====================================================================
         job.status = "VERIFYING"
-        verified_live = True
+        before_state = {
+            "title": live_product.get("title"),
+            "descriptionHtml": live_product.get("descriptionHtml"),
+        }
 
-        if "title" in changeset.applied_patch:
-            if updated_prod.get("title") != changeset.applied_patch["title"]:
-                verified_live = False
-
-        if not verified_live:
-            job.status = "FAILED"
-            job.error_message = "Post-write verification failed: Live Shopify state did not reflect approved patch."
+        try:
+            refetched = await client.fetch_single_product(external_id)
+        except RuntimeError as exc:
+            job.status = "UNCERTAIN"
+            job.error_message = (
+                "Mutation may have succeeded but post-write re-fetch failed. "
+                f"Manual reconciliation required: {exc}"
+            )
+            job.item_errors = [{"phase": "VERIFYING", "error": str(exc)}]
             await db.commit()
             return cls._serialize_job(job, changeset=changeset)
 
-        # SUCCESS!
+        if not refetched:
+            job.status = "UNCERTAIN"
+            job.error_message = (
+                "Mutation response received but independent re-fetch returned no product."
+            )
+            await db.commit()
+            return cls._serialize_job(job, changeset=changeset)
+
+        def _norm_text(value: Any) -> str:
+            import re
+            import html as html_lib
+
+            text = html_lib.unescape(str(value or ""))
+            text = re.sub(r"<[^>]+>", " ", text)
+            return " ".join(text.split()).strip().lower()
+
+        field_results: Dict[str, Any] = {}
+        verified_live = True
+        for field, expected in (changeset.applied_patch or {}).items():
+            if field == "title":
+                actual = refetched.get("title")
+                ok = _norm_text(actual) == _norm_text(expected)
+            elif field == "description":
+                actual = refetched.get("descriptionHtml")
+                ok = _norm_text(actual) == _norm_text(expected)
+            else:
+                actual = refetched.get(field)
+                ok = _norm_text(actual) == _norm_text(expected)
+            field_results[field] = {
+                "expected": expected,
+                "actual": actual,
+                "matched": ok,
+            }
+            if not ok:
+                verified_live = False
+
+        after_state = {
+            "title": refetched.get("title"),
+            "descriptionHtml": refetched.get("descriptionHtml"),
+            "field_results": field_results,
+        }
+
+        if not verified_live:
+            job.status = "FAILED"
+            job.error_message = (
+                "Post-write verification failed: one or more approved fields "
+                "did not match the independently re-fetched Shopify product."
+            )
+            job.item_errors = [{"field_results": field_results}]
+            await db.commit()
+            return cls._serialize_job(job, changeset=changeset)
+
         job.status = "SUCCEEDED"
         job.completed_at = datetime.now(timezone.utc)
         changeset.status = "PUBLISHED"
         changeset.updated_at = now
 
-        # =====================================================================
-        # 7. Step 7.4: Immutable Audit Logging (publish_events)
-        # =====================================================================
         publish_event = PublishEvent(
             org_id=org_id,
             actor="reviewer-system",
@@ -222,6 +275,9 @@ class ShopifyWritebackEngine:
                 "job_id": str(job.id),
                 "external_product_id": external_id,
                 "verified_live": True,
+                "before_state": before_state,
+                "after_state": after_state,
+                "mutation_response_title": (updated_prod or {}).get("title"),
             },
         )
         db.add(publish_event)

@@ -7,10 +7,14 @@ from sqlalchemy import select, func, and_, desc
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+import hashlib
+import zipfile
+
 from app.core.storage import storage_service
 from app.modules.identity.models import Organization
 from app.modules.catalog.models import Product, ProductVersion
 from app.modules.review.models import ApprovedChangeset
+from app.modules.review.invariants import ChangeSetInvariantEngine
 from app.modules.audit.models import AuditRun, AuditResult, Issue
 from app.modules.delivery.models import ExportJob, PublishEvent
 from app.modules.delivery.schemas import ExportJobCreate, ExportJobResponse, ExportSummaryResponse
@@ -82,25 +86,52 @@ class DeliveryService:
 
             products_data: List[Dict[str, Any]] = []
             changesets_to_mark: List[ApprovedChangeset] = []
+            export_manifest = {"applied": 0, "skipped_stale": 0, "conflicted": 0}
 
             for prod in products:
                 if not prod.versions:
                     continue
                 latest_ver = sorted(prod.versions, key=lambda v: v.version_seq, reverse=True)[0]
 
-                # Check for approved changeset
-                cs_stmt = select(ApprovedChangeset).where(
-                    and_(
-                        ApprovedChangeset.product_id == prod.id,
-                        ApprovedChangeset.status.in_(["PENDING_EXPORT", "EXPORTED"]),
+                cs_stmt = (
+                    select(ApprovedChangeset)
+                    .where(
+                        and_(
+                            ApprovedChangeset.product_id == prod.id,
+                            ApprovedChangeset.status.in_(["PENDING_EXPORT", "EXPORTED"]),
+                        )
                     )
+                    .order_by(desc(ApprovedChangeset.updated_at))
                 )
                 cs_res = await db.execute(cs_stmt)
                 changeset = cs_res.scalars().first()
-                if changeset and changeset.status == "PENDING_EXPORT":
-                    changesets_to_mark.append(changeset)
 
-                # Fetch latest audit score
+                eligible = False
+                patch_status = "ORIGINAL_SNAPSHOT"
+                if changeset:
+                    # Reject unapproved / rejected statuses (defensive)
+                    if changeset.status not in ("PENDING_EXPORT", "EXPORTED"):
+                        changeset = None
+                    else:
+                        inv = ChangeSetInvariantEngine.verify_changeset_invariants(
+                            product=prod,
+                            current_version=latest_ver,
+                            changeset=changeset,
+                        )
+                        if inv.is_valid:
+                            eligible = True
+                            if changeset.status == "PENDING_EXPORT":
+                                changesets_to_mark.append(changeset)
+                            export_manifest["applied"] += 1
+                        else:
+                            eligible = False
+                            patch_status = "SKIPPED_STALE"
+                            export_manifest["skipped_stale"] += 1
+                            if changeset.status != "STALE_CONFLICT":
+                                changeset.status = "STALE_CONFLICT"
+                                changeset.updated_at = now
+                            export_manifest["conflicted"] += 1
+
                 ar_stmt = (
                     select(AuditResult)
                     .where(AuditResult.product_version_id == latest_ver.id)
@@ -112,7 +143,9 @@ class DeliveryService:
                 products_data.append({
                     "product": prod,
                     "version": latest_ver,
-                    "changeset": changeset,
+                    "changeset": changeset if eligible else None,
+                    "changeset_eligible": eligible,
+                    "patch_status": patch_status if not eligible else "ORIGINAL_SNAPSHOT",
                     "audit_result": audit_res_obj,
                 })
 
@@ -129,7 +162,6 @@ class DeliveryService:
             )
             file_size = len(csv_bytes)
 
-            # Transition changesets to EXPORTED
             for cs in changesets_to_mark:
                 cs.status = "EXPORTED"
                 cs.updated_at = now
@@ -138,7 +170,6 @@ class DeliveryService:
         # B. Diagnostic PDF Report Generation
         # ---------------------------------------------------------------------
         elif export_type == "PDF":
-            # Fetch target or latest audit run
             if request.audit_run_id:
                 ar_stmt = select(AuditRun).where(
                     and_(AuditRun.id == request.audit_run_id, AuditRun.org_id == org_id)
@@ -149,15 +180,17 @@ class DeliveryService:
             ar_res = await db.execute(ar_stmt)
             audit_run = ar_res.scalars().first()
 
-            summary_scores = audit_run.summary_scores if audit_run else {
-                "overall_score": 75,
-                "items_evaluated": 10,
-                "missing_specifications": 2,
-                "descriptions_to_review": 3,
-            }
+            # SW-014: never invent diagnostic scores when no audit exists
+            if not audit_run:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="No audit run available for PDF export. Run an audit first.",
+                )
+
+            summary_scores = audit_run.summary_scores or {}
             dimension_scores = summary_scores.get("dimension_scores", {})
-            audit_id_str = str(audit_run.id) if audit_run else "default-audit-run"
-            rule_set_ver = audit_run.rule_set_version if audit_run else "v1.0.0"
+            audit_id_str = str(audit_run.id)
+            rule_set_ver = audit_run.rule_set_version or "v1.0.0"
 
             # Query top issues
             issue_stmt = (
@@ -208,11 +241,57 @@ class DeliveryService:
             file_size = len(pdf_bytes)
 
         else:
-            # Bundle
-            object_key = f"exports/bundle/{org_id}/{job_id}.csv"
-            checksum = "0000000000000000000000000000000000000000000000000000000000000000"
-            record_count = 0
-            file_size = 0
+            # SW-014: Real BUNDLE = ZIP(corrected CSV + diagnostic PDF)
+            # Reuse CSV path data preparation via nested calls would duplicate work;
+            # build both artifacts inline from current org state.
+            bundle_req_csv = ExportJobCreate(
+                export_type="CSV",
+                include_traceability_columns=request.include_traceability_columns,
+                audit_run_id=request.audit_run_id,
+            )
+            # Generate CSV bytes through the same eligibility rules by recursive helper
+            csv_job = await cls.create_export_job(
+                db=db,
+                org_id=org_id,
+                request=bundle_req_csv,
+                idempotency_key=f"{idempotency_key}:csv" if idempotency_key else None,
+            )
+            pdf_job = await cls.create_export_job(
+                db=db,
+                org_id=org_id,
+                request=ExportJobCreate(
+                    export_type="PDF",
+                    include_traceability_columns=False,
+                    audit_run_id=request.audit_run_id,
+                ),
+                idempotency_key=f"{idempotency_key}:pdf" if idempotency_key else None,
+            )
+            csv_stream = storage_service.get_object_stream(csv_job.object_key)
+            pdf_stream = storage_service.get_object_stream(pdf_job.object_key)
+            csv_bytes = csv_stream.read() if hasattr(csv_stream, "read") else bytes(csv_stream)
+            pdf_bytes = pdf_stream.read() if hasattr(pdf_stream, "read") else bytes(pdf_stream)
+
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("catalog_corrected.csv", csv_bytes)
+                zf.writestr("quality_diagnostic.pdf", pdf_bytes)
+                zf.writestr(
+                    "manifest.json",
+                    (
+                        '{"export_type":"BUNDLE","csv_checksum":"%s","pdf_checksum":"%s"}'
+                        % (csv_job.checksum or "", pdf_job.checksum or "")
+                    ),
+                )
+            bundle_bytes = buf.getvalue()
+            checksum = hashlib.sha256(bundle_bytes).hexdigest()
+            object_key = f"exports/bundle/{org_id}/{job_id}.zip"
+            storage_service.upload_fileobj(
+                file_obj=io.BytesIO(bundle_bytes),
+                object_key=object_key,
+                content_type="application/zip",
+            )
+            record_count = (csv_job.record_count or 0) + (pdf_job.record_count or 0)
+            file_size = len(bundle_bytes)
 
         # 2. Record ExportJob in DB
         export_job = ExportJob(
@@ -308,6 +387,9 @@ class DeliveryService:
         if job_resp.export_type == "CSV":
             filename = f"ShelfWise_Corrected_Catalog_{date_suffix}.csv"
             content_type = "text/csv"
+        elif job_resp.export_type == "BUNDLE":
+            filename = f"ShelfWise_Evidence_Bundle_{date_suffix}.zip"
+            content_type = "application/zip"
         else:
             filename = f"ShelfWise_Diagnostic_Report_{date_suffix}.pdf"
             content_type = "application/pdf"

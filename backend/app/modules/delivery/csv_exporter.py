@@ -62,16 +62,20 @@ class CorrectedCSVExporter:
             all_columns_set.update(snapshot.keys())
 
             modified_fields: List[str] = []
-            patch_status = "ORIGINAL_SNAPSHOT"
+            # Caller may pre-classify eligibility (SW-007): APPLIED / SKIPPED_STALE / CONFLICTED
+            patch_status = item.get("patch_status") or "ORIGINAL_SNAPSHOT"
 
-            # Merge approved changeset if available
-            if changeset and changeset.applied_patch:
+            # Merge approved changeset only when explicitly eligible
+            eligible = item.get("changeset_eligible", True)
+            if eligible and changeset and changeset.applied_patch and patch_status != "SKIPPED_STALE":
                 for field, new_val in changeset.applied_patch.items():
                     if new_val is not None:
                         snapshot[field] = new_val
                         modified_fields.append(field)
                 if modified_fields:
                     patch_status = "APPROVED_PATCH_APPLIED"
+            elif changeset and not eligible:
+                patch_status = patch_status if patch_status != "ORIGINAL_SNAPSHOT" else "SKIPPED_STALE"
 
             # Inject audit score and source hash
             audit_score = audit_res.score if audit_res else 0
