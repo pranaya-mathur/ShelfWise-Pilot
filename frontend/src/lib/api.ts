@@ -1561,6 +1561,10 @@ export async function getProductIntelligence(productId: string): Promise<any> {
   return request(`/opportunities/products/${productId}/intelligence`);
 }
 
+export async function getIntegrationInventory(): Promise<any> {
+  return request("/integrations/inventory");
+}
+
 /** Convenience namespace used by newer commercial MVP components. */
 export const api = {
   getProductsWorkspace,
@@ -1623,6 +1627,7 @@ export const api = {
   recomputeOpportunities,
   getOpportunityConfig,
   getProductIntelligence,
+  getIntegrationInventory,
   fetchPublishJobs,
   fetchWorkspace,
   fetchUsageSummary,

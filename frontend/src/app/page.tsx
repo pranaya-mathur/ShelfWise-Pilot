@@ -11,6 +11,7 @@ import SuggestionQueue from "@/components/SuggestionQueue";
 import ExportModal from "@/components/ExportModal";
 import ImportModal from "@/components/ImportModal";
 import IntegrationsWorkspace from "@/components/IntegrationsWorkspace";
+import ClaudeConnectorStatus from "@/components/ClaudeConnectorStatus";
 import SettingsWorkspace from "@/components/SettingsWorkspace";
 import ProductCatalog from "@/components/ProductCatalog";
 import JobCenter from "@/components/JobCenter";
@@ -656,6 +657,7 @@ export default function Home() {
           {/* TAB 5: INTEGRATIONS */}
           {activeTab === "shopify" && (
             <div className="space-y-6">
+              <ClaudeConnectorStatus />
               <IntegrationsWorkspace onSyncComplete={loadAuditData} />
             </div>
           )}
