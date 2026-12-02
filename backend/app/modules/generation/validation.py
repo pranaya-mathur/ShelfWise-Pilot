@@ -90,6 +90,20 @@ class MultiStageValidationEngine:
     Multi-stage hard validation and schema enforcement gates.
     """
 
+    @staticmethod
+    def _normalize_list_proposals(raw_output: Any) -> Any:
+        """Models often return list-type fields (bullets, tags) as a JSON array.
+        The schema expects a string, so join arrays with newlines (the format
+        parse_list_value already understands) instead of blocking the suggestion."""
+        if not isinstance(raw_output, dict) or not isinstance(raw_output.get("proposals"), list):
+            return raw_output
+        fixed = []
+        for p in raw_output["proposals"]:
+            if isinstance(p, dict) and isinstance(p.get("proposed_text"), list):
+                p = {**p, "proposed_text": "\n".join(str(i).strip() for i in p["proposed_text"] if str(i).strip())}
+            fixed.append(p)
+        return {**raw_output, "proposals": fixed}
+
     @classmethod
     def validate_suggestion(
         cls,
@@ -102,6 +116,7 @@ class MultiStageValidationEngine:
         claim_evidence: List[Dict[str, Any]] = []
 
         parsed_output: Optional[SuggestionStructuredOutput] = None
+        raw_output = cls._normalize_list_proposals(raw_output)
         try:
             parsed_output = SuggestionStructuredOutput.model_validate(raw_output)
             gate_results["gate_1_schema"] = {

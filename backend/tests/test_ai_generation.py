@@ -346,3 +346,25 @@ async def test_quota_exhaustion_enforcement():
             await conn.run_sync(Base.metadata.drop_all)
         await async_engine.dispose()
 
+
+
+def test_list_valued_proposed_text_is_normalized_not_blocked():
+    """Models return bullet/tag fields as JSON arrays; they must be joined, not fail schema."""
+    raw_output = {
+        "product_version_id": "11111111-1111-1111-1111-111111111111",
+        "proposals": [
+            {
+                "field": "bullet_points",
+                "proposed_text": ["Brand: Stride", "Slim fit design"],
+                "supported_by": ["brand"],
+                "rationale": "Structured bullets",
+                "review_required": True,
+            }
+        ],
+        "warnings": [],
+    }
+    normalized = MultiStageValidationEngine._normalize_list_proposals(raw_output)
+    assert normalized["proposals"][0]["proposed_text"] == "Brand: Stride\nSlim fit design"
+    assert isinstance(raw_output["proposals"][0]["proposed_text"], list)  # input not mutated
+    result = MultiStageValidationEngine.validate_suggestion(raw_output, {"brand": "Stride"})
+    assert result["gates"]["gate_1_schema"].get("errors") is None

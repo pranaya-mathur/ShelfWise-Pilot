@@ -6,6 +6,10 @@ const backendUrl = process.env.BACKEND_URL || "http://127.0.0.1:8000";
 const nextConfig = {
   reactStrictMode: true,
   output: "standalone",
+  // AI generation batches can take minutes; the default rewrite-proxy timeout (30s) drops them.
+  experimental: {
+    proxyTimeout: 600_000,
+  },
   async rewrites() {
     return [
       {

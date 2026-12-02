@@ -5,7 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.catalog.models import Product
@@ -150,6 +150,13 @@ async def recompute_product(
     org_id: uuid.UUID,
     product_id: uuid.UUID,
 ) -> Opportunity:
+    # Serialize concurrent recomputes of the same product (inline API call + worker job).
+    # Without this both see "no OPEN row" and insert two.
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        await db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:k))"),
+            {"k": f"opp:{org_id}:{product_id}"},
+        )
     product = (
         await db.execute(
             select(Product).where(Product.id == product_id, Product.org_id == org_id)
