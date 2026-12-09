@@ -112,7 +112,12 @@ async def list_products_workspace(
 
 
 def product_list_item(p: Product) -> Dict[str, Any]:
-    snap = p.versions[0].source_snapshot
+    if p.versions:
+        snap = p.versions[0].source_snapshot
+        origin = p.versions[0].origin
+    else:
+        snap = {}
+        origin = None
     title = snap.get("title") or snap.get("name") or p.sku
     price = snap.get("price")
     currency = snap.get("currency")
@@ -133,7 +138,7 @@ def product_list_item(p: Product) -> Dict[str, Any]:
         or (snap.get("images") or [None])[0]
         if isinstance(snap.get("images"), list)
         else p.primary_image_url or snap.get("image"),
-        "data_source": p.data_source or (p.versions[0].origin if p.versions else None),
+        "data_source": p.data_source or origin,
         "variant_count": len(p.variants or []),
         "price": price,
         "currency": currency,
