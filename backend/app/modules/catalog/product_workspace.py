@@ -479,6 +479,9 @@ async def refresh_product_denorm_from_snapshot(product: Product, snapshot: Dict[
     product.brand = snapshot.get("brand") or product.brand
     images = snapshot.get("images")
     if isinstance(images, list):
-        product.primary_image_url = str(images[0])
+        if images:
+            product.primary_image_url = str(images[0])
+        elif snapshot.get("image"):
+            product.primary_image_url = str(snapshot.get("image"))
     elif snapshot.get("image"):
         product.primary_image_url = str(snapshot.get("image"))
