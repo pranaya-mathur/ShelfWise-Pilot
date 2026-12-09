@@ -1,4 +1,7 @@
 from contextlib import asynccontextmanager
+import os
+
+import sentry_sdk
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
@@ -63,6 +66,16 @@ async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=sync_engine)
     yield
 
+
+# Error monitoring (optional): enabled only when SENTRY_DSN is set in the environment.
+if os.getenv("SENTRY_DSN"):
+    sentry_sdk.init(
+        dsn=os.environ["SENTRY_DSN"],
+        environment=os.getenv("SENTRY_ENVIRONMENT", settings.ENVIRONMENT),
+        release=os.getenv("SENTRY_RELEASE", "shelfwise@1.0.0"),
+        traces_sample_rate=0.0,
+        send_default_pii=False,
+    )
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
