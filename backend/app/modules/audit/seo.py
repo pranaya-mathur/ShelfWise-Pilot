@@ -48,7 +48,7 @@ def _is_seo(e: EvaluationResult) -> bool:
 
 def _recommendation(e: EvaluationResult, snapshot: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Grounded fix guidance. `suggested` is only produced when it can be built from existing fields."""
-    title = str(snapshot.get("title") or "").strip()
+    title = str(snapshot["title"]).strip()
     brand = str(snapshot.get("brand") or "").strip()
     category = str(snapshot.get("category") or "").strip()
     suggested: Optional[str] = None

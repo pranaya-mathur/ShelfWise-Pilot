@@ -63,7 +63,7 @@ def build_coverage(evaluations: List[EvaluationResult]) -> Dict[str, Any]:
         "not_applicable": counts["not_applicable"],
         "applicable": applicable,
         # share of applicable rules that could actually be evaluated (1.0 when nothing applicable)
-        "evaluated_ratio": round(evaluated / applicable, 4) if applicable else 1.0,
+        "evaluated_ratio": round(evaluated / applicable, 4),
         "by_area": by_area,
         "missing_inputs": missing,
     }

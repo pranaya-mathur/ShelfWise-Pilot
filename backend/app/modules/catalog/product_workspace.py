@@ -112,7 +112,7 @@ async def list_products_workspace(
 
 
 def product_list_item(p: Product) -> Dict[str, Any]:
-    snap = p.versions[0].source_snapshot if p.versions else {}
+    snap = p.versions[0].source_snapshot
     title = snap.get("title") or snap.get("name") or p.sku
     price = snap.get("price")
     currency = snap.get("currency")
@@ -478,7 +478,7 @@ def _str_or_none(value: Any) -> Optional[str]:
 async def refresh_product_denorm_from_snapshot(product: Product, snapshot: Dict[str, Any]) -> None:
     product.brand = snapshot.get("brand") or product.brand
     images = snapshot.get("images")
-    if isinstance(images, list) and images:
+    if isinstance(images, list):
         product.primary_image_url = str(images[0])
     elif snapshot.get("image"):
         product.primary_image_url = str(snapshot.get("image"))

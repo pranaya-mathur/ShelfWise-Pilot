@@ -110,7 +110,7 @@ def _merge_coverage(agg: Dict[str, Any], cov: Dict[str, Any]) -> None:
     for k in ("total_rules", "evaluated", "not_evaluated", "not_applicable", "applicable"):
         agg[k] = agg.get(k, 0) + int(cov.get(k, 0))
     by_area = agg.setdefault("by_area", {})
-    for area, b in (cov.get("by_area") or {}).items():
+    for area, b in (cov.get("by_area")).items():
         t = by_area.setdefault(area, {"pass": 0, "fail": 0, "not_applicable": 0, "not_evaluated": 0})
         for kk in t:
             t[kk] += int(b.get(kk, 0))
