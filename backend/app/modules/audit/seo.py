@@ -144,7 +144,7 @@ async def seo_overview(
     worst = sorted([w for w in worst if w["score"] is not None], key=lambda w: (w["score"], -w["issues"]))[:10]
     return {
         "products_analyzed": len(products),
-        "average_score": round(sum(scores) / len(scores)),
+        "average_score": round(sum(scores) / len(scores)) if scores else None,
         "top_issues": [{"rule_id": k, "products_affected": v} for k, v in issue_counts.most_common(15)],
         "missing_inputs": dict(missing),
         "lowest_scoring": worst,
