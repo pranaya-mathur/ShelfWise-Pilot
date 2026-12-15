@@ -104,6 +104,14 @@ class Settings(BaseSettings):
     SHOPIFY_ALLOW_MOCK: bool = True
     SHOPIFY_OAUTH_REDIRECT_URI: str = "http://127.0.0.1:8000/v1/stores/shopify/callback"
 
+    # 8. Sentry (STRATUM demo) — DSN only; never commit real values
+    SENTRY_DSN: Optional[str] = None
+    SENTRY_ENVIRONMENT: str = "staging"
+    SENTRY_RELEASE: Optional[str] = None
+    SENTRY_TRACES_SAMPLE_RATE: float = 0.0
+    # When true, exposes a one-shot demo trigger endpoint for live exception proof
+    SENTRY_DEMO_TRIGGER_ENABLED: bool = False
+
     @computed_field  # type: ignore[misc]
     @property
     def allow_ai_mock_fallback(self) -> bool:

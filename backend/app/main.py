@@ -1,9 +1,13 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.database import Base, sync_engine
+from app.core.sentry_init import capture_demo_exception, init_sentry
 from app.core.telemetry import TelemetryMiddleware
+
+# Sentry before routers so request integrations wrap the app
+_SENTRY_ENABLED = init_sentry(settings)
 
 # Import all models to ensure full registration in SQLAlchemy metadata
 import app.modules.identity.models  # noqa: F401
@@ -116,4 +120,23 @@ async def health_check():
         "environment": settings.ENVIRONMENT,
         "project": settings.PROJECT_NAME,
         "version": "1.0.0",
+        "sentry_enabled": bool(_SENTRY_ENABLED),
+        "sentry_environment": settings.SENTRY_ENVIRONMENT if _SENTRY_ENABLED else None,
     }
+
+
+@app.post(f"{settings.API_V1_STR}/observability/sentry-demo-trigger", tags=["Observability"])
+async def sentry_demo_trigger():
+    """
+    Controlled demo exception for STRATUM live Sentry proof.
+    Disabled unless SENTRY_DEMO_TRIGGER_ENABLED=true. Does not leak DSN/token.
+    """
+    if not settings.SENTRY_DEMO_TRIGGER_ENABLED:
+        raise HTTPException(status_code=404, detail="Not found")
+    if not _SENTRY_ENABLED:
+        raise HTTPException(status_code=503, detail="Sentry is not configured")
+    event_id = capture_demo_exception()
+    # Also raise so FastAPI integration records a request error transaction
+    raise RuntimeError(
+        f"STRATUM_DEMO_CONTROLLED_DEFECT event_id={event_id or 'pending'}"
+    )
